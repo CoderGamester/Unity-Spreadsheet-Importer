@@ -10,8 +10,8 @@ using PackageInfo = UnityEditor.PackageManager.PackageInfo;
 namespace GameLovers.SpreadsheetImporter.Editor
 {
 	/// <summary>
-	/// Lists the project's importers and runs their pull and import steps one at a time or all together, showing
-	/// the outcome of each run on the importer's row.
+	/// Lists the project's importers and runs their pull, validate, preview, and import steps one at a time or all
+	/// together, showing the outcome of each run on the importer's row.
 	/// </summary>
 	public sealed class SpreadsheetImporterWindow : EditorWindow
 	{
@@ -35,15 +35,28 @@ namespace GameLovers.SpreadsheetImporter.Editor
 
 		[SerializeField] private string _spreadsheetIdOverride;
 
-		private readonly Dictionary<string, (ImportResult Result, DateTime Time)> _results =
-			new Dictionary<string, (ImportResult Result, DateTime Time)>();
+		private readonly Dictionary<string, (ImportResult Result, DateTime Time, bool ValidatedOnly)> _results =
+			new Dictionary<string, (ImportResult Result, DateTime Time, bool ValidatedOnly)>();
+		private readonly Dictionary<string, ImportDiff> _previews = new Dictionary<string, ImportDiff>();
 
 		private TextField _spreadsheetId;
+		private VisualElement _autoImportRow;
 		private VisualElement _google;
 		private string _googleMessage;
 		private bool _showSetup;
+		private bool _needsRefresh;
 		private Label _summary;
 		private ScrollView _rows;
+
+		private void OnEnable()
+		{
+			EditorApplication.projectChanged += MarkDirty;
+		}
+
+		private void OnDisable()
+		{
+			EditorApplication.projectChanged -= MarkDirty;
+		}
 
 		private void CreateGUI()
 		{
@@ -58,6 +71,8 @@ namespace GameLovers.SpreadsheetImporter.Editor
 
 			_summary = new Label();
 			_spreadsheetId = new TextField("Spreadsheet ID override") { value = _spreadsheetIdOverride };
+			_autoImportRow = new VisualElement();
+			_autoImportRow.AddToClassList("importer-auto-import");
 			_rows = new ScrollView();
 
 			_google = new VisualElement();
@@ -66,21 +81,32 @@ namespace GameLovers.SpreadsheetImporter.Editor
 			toolbar.AddToClassList("importer-toolbar");
 			toolbar.Add(new Button(() => Run(SpreadsheetImporterEditorUtils.DiscoverImporters(), true)) { text = "Pull And Import All" });
 			toolbar.Add(new Button(() => Run(SpreadsheetImporterEditorUtils.DiscoverImporters(), false)) { text = "Import All" });
+			toolbar.Add(new Button(() => Validate(SpreadsheetImporterEditorUtils.DiscoverImporters()))
+			{
+				text = "Validate All",
+				tooltip = "Dry-run every importer in memory without modifying any asset"
+			});
 			toolbar.Add(_summary);
 			_summary.AddToClassList("importer-toolbar__summary");
 			rootVisualElement.AddToClassList("importer-window");
+			rootVisualElement.EnableInClassList("importer-window--dark", EditorGUIUtility.isProSkin);
 			rootVisualElement.Add(toolbar);
 			rootVisualElement.Add(_spreadsheetId);
+			rootVisualElement.Add(_autoImportRow);
 			rootVisualElement.Add(_google);
 			rootVisualElement.Add(_rows);
+			_needsRefresh = false;
+			RebuildAutoImport();
 			RebuildGoogle();
 			RebuildRows();
 		}
 
 		private void OnFocus()
 		{
-			if (_rows != null)
+			if (_rows != null && _needsRefresh)
 			{
+				_needsRefresh = false;
+				RebuildAutoImport();
 				RebuildRows();
 			}
 		}
@@ -90,6 +116,33 @@ namespace GameLovers.SpreadsheetImporter.Editor
 		public static void Open()
 		{
 			GetWindow<SpreadsheetImporterWindow>("Spreadsheet Importer");
+		}
+
+		private void RebuildAutoImport()
+		{
+			var settings = SpreadsheetImporterSettings.instance;
+			var projectToggle = new Toggle("Auto-import on CSV save")
+			{
+				value = settings.AutoImportOnCsvSave,
+				tooltip = "Team-shared setting in ProjectSettings/GameLoversSpreadsheetImporterSettings.asset (skipped in batchmode and during pulls)"
+			};
+			var pauseToggle = new Toggle("Pause locally")
+			{
+				value = SpreadsheetImporterSettings.AutoImportPaused,
+				tooltip = "Per-developer EditorPrefs switch that temporarily pauses auto-import on this machine only"
+			};
+
+			pauseToggle.SetEnabled(settings.AutoImportOnCsvSave);
+			projectToggle.RegisterValueChangedCallback(evt =>
+			{
+				settings.SetAutoImportOnCsvSave(evt.newValue);
+				pauseToggle.SetEnabled(evt.newValue);
+			});
+			pauseToggle.RegisterValueChangedCallback(evt => SpreadsheetImporterSettings.AutoImportPaused = evt.newValue);
+
+			_autoImportRow.Clear();
+			_autoImportRow.Add(projectToggle);
+			_autoImportRow.Add(pauseToggle);
 		}
 
 		private void RebuildRows()
@@ -121,21 +174,27 @@ namespace GameLovers.SpreadsheetImporter.Editor
 			var name = importer.GetType().Name;
 			var source = importer.Source;
 			var hasSource = !string.IsNullOrWhiteSpace(source);
+			var csvExists = !string.IsNullOrWhiteSpace(importer.CsvPath) && File.Exists(importer.CsvPath);
+			var canTemplate = !csvExists && SpreadsheetImporterEditorUtils.GenerateTemplateCsv(importer) != null;
+			var canPreview = csvExists && importer is IScriptableObjectImporter;
 			var asset = FindAsset(importer);
 			var row = new VisualElement();
 			var header = new VisualElement();
 			var labels = new VisualElement();
+			var actions = new VisualElement();
 			var title = new VisualElement();
 			var nameLabel = new Label(name);
 			var badge = new Label(SourceKind(source));
 			var open = new Button(() => OpenSource(importer)) { text = "Open Source" };
 			var pull = new Button(() => Run(new[] { importer }, true)) { text = "Pull And Import" };
+			var preview = new Button(() => Preview(importer)) { text = "Preview" };
 			var import = new Button(() => Run(new[] { importer }, false)) { text = "Import" };
 			var select = new Button(() => Selection.activeObject = asset) { text = "Select Asset" };
 
 			row.AddToClassList("importer-row");
 			header.AddToClassList("importer-row__header");
 			labels.AddToClassList("importer-row__labels");
+			actions.AddToClassList("importer-actions");
 			title.AddToClassList("importer-row__title");
 			badge.AddToClassList("importer-badge");
 			nameLabel.AddToClassList("importer-row__name");
@@ -154,20 +213,43 @@ namespace GameLovers.SpreadsheetImporter.Editor
 			pull.tooltip = hasSource
 							   ? "Overwrite the CSV file with the upstream source, then import it"
 							   : "This importer has no upstream source; edit the CSV file directly";
+			preview.SetEnabled(canPreview);
+			preview.tooltip = canPreview
+								  ? "Parse in memory and compare against the existing asset without saving"
+								  : "Preview requires an existing CSV file and a ScriptableObject importer";
 			import.tooltip = $"Import {importer.CsvPath} into the asset";
 			select.SetEnabled(asset != null);
 			select.tooltip = asset != null ? AssetDatabase.GetAssetPath(asset) : "No asset yet; import first";
 
 			header.Add(labels);
-			header.Add(open);
-			header.Add(pull);
-			header.Add(import);
-			header.Add(select);
+
+			if (canTemplate)
+			{
+				var templateButton = new Button(() => CreateTemplate(importer))
+				{
+					text = "Create CSV",
+					tooltip = $"Generate a starter template CSV at {importer.CsvPath}"
+				};
+
+				actions.Add(templateButton);
+			}
+
+			actions.Add(open);
+			actions.Add(pull);
+			actions.Add(preview);
+			actions.Add(import);
+			actions.Add(select);
+			header.Add(actions);
 			row.Add(header);
+
+			if (_previews.TryGetValue(name, out var diff))
+			{
+				row.Add(PreviewBox(importer, diff));
+			}
 
 			if (_results.TryGetValue(name, out var last))
 			{
-				row.Add(ResultBox(last.Result, last.Time));
+				row.Add(ResultBox(last.Result, last.Time, last.ValidatedOnly));
 			}
 
 			return row;
@@ -180,12 +262,64 @@ namespace GameLovers.SpreadsheetImporter.Editor
 
 			foreach (var result in report.Results)
 			{
-				_results[result.Importer] = (result, time);
+				_results[result.Importer] = (result, time, false);
+				_previews.Remove(result.Importer);
 			}
 
 			AssetDatabase.SaveAssets();
 			AssetDatabase.Refresh();
+			_needsRefresh = false;
 			RebuildRows();
+		}
+
+		private void Validate(IReadOnlyList<ISpreadsheetImporter> importers)
+		{
+			var report = SpreadsheetImporterEditorUtils.Validate(importers);
+			var time = DateTime.Now;
+
+			foreach (var result in report.Results)
+			{
+				_results[result.Importer] = (result, time, true);
+			}
+
+			RebuildRows();
+		}
+
+		private void Preview(ISpreadsheetImporter importer)
+		{
+			var name = importer.GetType().Name;
+
+			try
+			{
+				_previews[name] = SpreadsheetImporterEditorUtils.PreviewDiff(importer);
+				_results.Remove(name);
+			}
+			catch (Exception e)
+			{
+				_previews.Remove(name);
+				_results[name] = (new ImportResult
+				{
+					Importer = name,
+					CsvPath = importer.CsvPath,
+					Source = importer.Source,
+					Error = e.Message
+				}, DateTime.Now, true);
+			}
+
+			RebuildRows();
+		}
+
+		private void CreateTemplate(ISpreadsheetImporter importer)
+		{
+			if (SpreadsheetImporterEditorUtils.TryWriteTemplateCsv(importer))
+			{
+				RebuildRows();
+			}
+		}
+
+		private void MarkDirty()
+		{
+			_needsRefresh = true;
 		}
 
 		private void RebuildGoogle()
@@ -324,6 +458,32 @@ namespace GameLovers.SpreadsheetImporter.Editor
 			RebuildGoogle();
 		}
 
+		private VisualElement PreviewBox(ISpreadsheetImporter importer, ImportDiff diff)
+		{
+			var box = new VisualElement();
+			var label = new Label($"Preview: {diff.Summary}");
+			var actions = new VisualElement();
+
+			box.AddToClassList("importer-row__preview");
+			label.AddToClassList("importer-row__preview-text");
+			actions.AddToClassList("importer-actions");
+			box.Add(label);
+			box.Add(actions);
+
+			if (diff.HasChanges)
+			{
+				actions.Add(new Button(() => Run(new[] { importer }, false)) { text = "Apply Import" });
+			}
+
+			actions.Add(new Button(() =>
+			{
+				_previews.Remove(diff.Importer);
+				RebuildRows();
+			}) { text = "Dismiss" });
+
+			return box;
+		}
+
 		private static VisualElement SetupStep(int number, string text, Button action)
 		{
 			var step = new VisualElement();
@@ -385,7 +545,7 @@ namespace GameLovers.SpreadsheetImporter.Editor
 			return label;
 		}
 
-		private static VisualElement ResultBox(ImportResult result, DateTime time)
+		private static VisualElement ResultBox(ImportResult result, DateTime time, bool validatedOnly)
 		{
 			var stamp = time.ToString("HH:mm:ss");
 
@@ -394,10 +554,15 @@ namespace GameLovers.SpreadsheetImporter.Editor
 				return new HelpBox($"{stamp}  {result.Error}", HelpBoxMessageType.Error);
 			}
 
-			var pulled = result.Pulled ? "Pulled and imported" : "Imported";
-			var status = new Label($"✓ {pulled} {result.Rows} rows at {stamp}");
+			var verb = validatedOnly
+						   ? "Validated"
+						   : result.Pulled
+								 ? "Pulled and imported"
+								 : "Imported";
+			var status = new Label($"✓ {verb} {result.Rows} rows at {stamp}");
 
 			status.AddToClassList("importer-row__status");
+			status.EnableInClassList("importer-row__status--validated", validatedOnly);
 
 			return status;
 		}

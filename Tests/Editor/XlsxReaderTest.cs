@@ -122,9 +122,87 @@ namespace GameLovers.SpreadsheetImporter.Editor.Tests
 			Assert.AreEqual(new[] { "2" }, rows[0]);
 		}
 
+		[Test]
+		// ADMIT: XlsxReader.IsDateFormat does not classify a numeric format containing an unquoted `m` unit suffix
+		// such as `0.00 m` as a date.
+		// RCR: XlsxReader.cs IsDateFormat — return `hasMonthOrMinute` without `!hasNumericPlaceholder` → RED (reads date). 2026-11-26
+		public void ReadSheet_CustomNumericUnitFormatWithBareM_ReturnsNumberNotDate()
+		{
+			WriteWorkbookWithCustomStyles(
+				Sheet("<row r=\"1\"><c r=\"A1\" s=\"1\"><v>42.5</v></c></row>"),
+				$"<styleSheet {Main}><numFmts count=\"1\"><numFmt numFmtId=\"164\" formatCode=\"0.00 m\"/></numFmts>" +
+				"<cellXfs count=\"2\"><xf numFmtId=\"0\"/><xf numFmtId=\"164\"/></cellXfs></styleSheet>",
+				"worksheets/sheet1.xml");
+
+			var rows = XlsxReader.ReadSheet(_path);
+
+			Assert.AreEqual(new[] { "42.5" }, rows[0]);
+		}
+
+		[Test]
+		// ADMIT: XlsxReader.ResolveWorksheetPath avoids doubling `xl/` when a workbook relationship target already
+		// begins with `xl/`.
+		// RCR: XlsxReader.cs ResolveWorksheetPath — return `resolved` without fallback to `normalized` → RED (InvalidDataException). 2026-11-26
+		public void ReadSheet_PrefixedRelationshipTarget_ResolvesWithoutDoublingXlPrefix()
+		{
+			WriteWorkbookWithCustomStyles(
+				Sheet("<row r=\"1\"><c r=\"A1\"><v>9</v></c></row>"),
+				$"<styleSheet {Main}><cellXfs count=\"1\"><xf numFmtId=\"0\"/></cellXfs></styleSheet>",
+				"xl/worksheets/sheet1.xml");
+
+			var rows = XlsxReader.ReadSheet(_path);
+
+			Assert.AreEqual(new[] { "9" }, rows[0]);
+		}
+
+		[Test]
+		// ADMIT: XlsxReader.ReadSheetNames lists worksheet names in tab order and OpenWorkbook reuses one handle
+		// across multiple sheets.
+		// RCR: XlsxReader.cs Workbook — query `"none"` instead of `"sheets"` → RED (0 names, not 2). 2026-11-26
+		public void ReadSheetNames_AndOpenWorkbook_ReadsMultipleTabsFromOneHandle()
+		{
+			WriteWorkbook(
+				Sheet("<row r=\"1\"><c r=\"A1\"><v>10</v></c></row>"),
+				null,
+				Sheet("<row r=\"1\"><c r=\"A1\"><v>20</v></c></row>"));
+
+			CollectionAssert.AreEqual(new[] { "First", "Second" }, XlsxReader.ReadSheetNames(_path));
+
+			using var workbook = XlsxReader.OpenWorkbook(_path);
+
+			Assert.AreEqual(new[] { "10" }, workbook.ReadSheet("First")[0]);
+			Assert.AreEqual(new[] { "20" }, workbook.ReadSheet("Second")[0]);
+		}
+
 		private static string Sheet(string rows)
 		{
 			return $"<worksheet {Main}><sheetData>{rows}</sheetData></worksheet>";
+		}
+
+		private void WriteWorkbookWithCustomStyles(string firstSheet, string stylesXml, string sheetTarget)
+		{
+			var parts = new Dictionary<string, string>
+			{
+				{
+					"xl/workbook.xml",
+					$"<workbook {Main} {Relationships}><sheets><sheet name=\"First\" sheetId=\"1\" r:id=\"rId1\"/></sheets></workbook>"
+				},
+				{
+					"xl/_rels/workbook.xml.rels",
+					$"<Relationships {PackageRelationships}><Relationship Id=\"rId1\" Target=\"{sheetTarget}\"/></Relationships>"
+				},
+				{ "xl/styles.xml", stylesXml },
+				{ "xl/worksheets/sheet1.xml", firstSheet }
+			};
+
+			using var archive = new ZipArchive(File.Create(_path), ZipArchiveMode.Create);
+
+			foreach (var part in parts)
+			{
+				using var writer = new StreamWriter(archive.CreateEntry(part.Key).Open(), new UTF8Encoding(false));
+
+				writer.Write(part.Value);
+			}
 		}
 
 		private void WriteWorkbook(string firstSheet, string sharedStringItems = null, string secondSheet = null)

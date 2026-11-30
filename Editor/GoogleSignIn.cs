@@ -30,6 +30,11 @@ namespace GameLovers.SpreadsheetImporter.Editor
 
 		private static HttpListener _listener;
 
+		static GoogleSignIn()
+		{
+			AssemblyReloadEvents.beforeAssemblyReload += Cancel;
+		}
+
 		/// <summary>The signed-in Google account, or null when nobody is signed in.</summary>
 		internal static string Account => SignedIn ? EditorPrefs.GetString(AccountPrefsKey, null) : null;
 

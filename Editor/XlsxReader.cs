@@ -19,22 +19,90 @@ namespace GameLovers.SpreadsheetImporter.Editor
 		private const int FirstCustomFormatId = 164;
 
 		/// <summary>
+		/// Returns the worksheet names declared in the Excel workbook at <paramref name="path"/>, in tab order.
+		/// </summary>
+		public static List<string> ReadSheetNames(string path)
+		{
+			using var workbook = OpenWorkbook(path);
+
+			return workbook.SheetNames;
+		}
+
+		/// <summary>
 		/// Returns the non-empty rows of the worksheet named <paramref name="sheetName"/>, or of the first
 		/// worksheet when the name is null or empty. Numbers and dates come back as invariant text, booleans as
 		/// TRUE or FALSE, and a formula as its last calculated value.
 		/// </summary>
 		public static List<string[]> ReadSheet(string path, string sheetName = null)
 		{
-			using var stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
-			using var archive = new ZipArchive(stream, ZipArchiveMode.Read);
+			using var workbook = OpenWorkbook(path);
 
-			var workbook = Load(archive, WorkbookPath) ?? throw new InvalidDataException($"{path} is not an Excel workbook");
-			var sheetPath = SheetPath(archive, workbook, sheetName, path);
-			var sheet = Load(archive, sheetPath) ?? throw new InvalidDataException($"{path} has no worksheet part '{sheetPath}'");
-			var workbookProperties = Child(workbook.Root, "workbookPr");
-			var date1904 = workbookProperties != null && IsTrue(Attribute(workbookProperties, "date1904"));
+			return workbook.ReadSheet(sheetName);
+		}
 
-			return ReadRows(sheet, SharedStrings(archive), DateStyles(archive), date1904, $"{path}#{sheetName}");
+		/// <summary>
+		/// Opens an Excel workbook once so multiple worksheets can share parsed strings, styles, and relationships.
+		/// </summary>
+		internal static Workbook OpenWorkbook(string path)
+		{
+			return new Workbook(path);
+		}
+
+		/// <summary>Reusable handle for reading multiple worksheets from one open Excel workbook.</summary>
+		internal sealed class Workbook : IDisposable
+		{
+			private readonly string _path;
+			private readonly FileStream _stream;
+			private readonly ZipArchive _archive;
+			private readonly XDocument _workbook;
+			private readonly List<string> _sharedStrings;
+			private readonly Dictionary<int, bool> _dateStyles;
+			private readonly bool _date1904;
+
+			/// <summary>Worksheet names declared in the workbook, in tab order.</summary>
+			public List<string> SheetNames => Children(Child(_workbook.Root, "sheets"), "sheet")
+				.Select(sheet => Attribute(sheet, "name"))
+				.Where(name => !string.IsNullOrEmpty(name))
+				.ToList();
+
+			public Workbook(string path)
+			{
+				_path = path;
+				_stream = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+
+				try
+				{
+					_archive = new ZipArchive(_stream, ZipArchiveMode.Read);
+					_workbook = Load(_archive, WorkbookPath) ?? throw new InvalidDataException($"{path} is not an Excel workbook");
+
+					var workbookProperties = Child(_workbook.Root, "workbookPr");
+
+					_date1904 = workbookProperties != null && IsTrue(Attribute(workbookProperties, "date1904"));
+					_sharedStrings = SharedStrings(_archive);
+					_dateStyles = DateStyles(_archive);
+				}
+				catch
+				{
+					Dispose();
+					throw;
+				}
+			}
+
+			/// <summary>Reads one worksheet using the workbook's cached strings and styles.</summary>
+			public List<string[]> ReadSheet(string sheetName = null)
+			{
+				var sheetPath = SheetPath(_archive, _workbook, sheetName, _path);
+				var sheet = Load(_archive, sheetPath) ?? throw new InvalidDataException($"{_path} has no worksheet part '{sheetPath}'");
+
+				return ReadRows(sheet, _sharedStrings, _dateStyles, _date1904, $"{_path}#{sheetName}");
+			}
+
+			/// <inheritdoc />
+			public void Dispose()
+			{
+				_archive?.Dispose();
+				_stream?.Dispose();
+			}
 		}
 
 		private static List<string[]> ReadRows(XDocument sheet, List<string> sharedStrings, Dictionary<int, bool> dateStyles,
@@ -158,7 +226,26 @@ namespace GameLovers.SpreadsheetImporter.Editor
 				throw new InvalidDataException($"{path} does not say where worksheet '{Attribute(sheet, "name")}' is stored");
 			}
 
-			return target.StartsWith("/") ? target.Substring(1) : "xl/" + target;
+			return ResolveWorksheetPath(archive, target);
+		}
+
+		private static string ResolveWorksheetPath(ZipArchive archive, string target)
+		{
+			var normalized = target.Replace('\\', '/');
+
+			if (normalized.StartsWith("/"))
+			{
+				return normalized.Substring(1);
+			}
+
+			var resolved = new Uri(new Uri("http://workbook/xl/"), normalized).AbsolutePath.TrimStart('/');
+
+			if (archive.GetEntry(resolved) != null)
+			{
+				return resolved;
+			}
+
+			return archive.GetEntry(normalized) != null ? normalized : resolved;
 		}
 
 		private static List<string> SharedStrings(ZipArchive archive)
@@ -207,13 +294,16 @@ namespace GameLovers.SpreadsheetImporter.Editor
 
 		private static bool IsDateFormat(string formatCode, out bool isTimeOnly)
 		{
+			var sectionEnd = formatCode.IndexOf(';');
+			var section = sectionEnd < 0 ? formatCode : formatCode.Substring(0, sectionEnd);
 			var hasDate = false;
 			var hasTime = false;
 			var hasMonthOrMinute = false;
+			var hasNumericPlaceholder = false;
 
-			for (var i = 0; i < formatCode.Length; i++)
+			for (var i = 0; i < section.Length; i++)
 			{
-				var c = char.ToLowerInvariant(formatCode[i]);
+				var c = char.ToLowerInvariant(section[i]);
 
 				if (c == '\\' || c == '_' || c == '*')
 				{
@@ -221,12 +311,16 @@ namespace GameLovers.SpreadsheetImporter.Editor
 				}
 				else if (c == '"' || c == '[')
 				{
-					var end = formatCode.IndexOf(c == '"' ? '"' : ']', i + 1);
-					var token = end < 0 ? string.Empty : formatCode.Substring(i + 1, end - i - 1).ToLowerInvariant();
+					var end = section.IndexOf(c == '"' ? '"' : ']', i + 1);
+					var token = end < 0 ? string.Empty : section.Substring(i + 1, end - i - 1).ToLowerInvariant();
 
 					// A bracketed h, m or s run is elapsed time; other brackets hold colors, locales and conditions.
 					hasTime |= c == '[' && token.Length > 0 && token.Trim('h', 'm', 's').Length == 0;
-					i = end < 0 ? formatCode.Length : end;
+					i = end < 0 ? section.Length : end;
+				}
+				else if (c == '0' || c == '#')
+				{
+					hasNumericPlaceholder = true;
 				}
 				else
 				{
@@ -238,7 +332,12 @@ namespace GameLovers.SpreadsheetImporter.Editor
 
 			isTimeOnly = hasTime && !hasDate;
 
-			return hasDate || hasTime || hasMonthOrMinute;
+			if (hasDate || hasTime)
+			{
+				return true;
+			}
+
+			return hasMonthOrMinute && !hasNumericPlaceholder;
 		}
 
 		private static string RichText(XElement item)

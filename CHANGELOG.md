@@ -4,6 +4,28 @@ All notable changes to this package will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [1.1.0] - 2026-11-30
+
+**New**:
+- **Structured CSV schemas**: Added dot-separated nested struct columns (`Stats.Hp`), colon-indexed multi-column lists (`Tags:1`, `Drops:0.Id`), colon-keyed multi-column dictionaries (`Texts:en`, `Texts:ui.title`), 2D multi-row continuation rows (`Levels.Level`) in `ConfigsImporter`, and `$`-prefixed comment rows.
+- **Validation & cross-sheet foreign keys**: Evaluates `GameLovers.GameData` `ValidationAttribute`s (`[Required]`, `[Range]`, `[MinLength]`, and custom subclasses) and the new zero-dependency `[ForeignKey(typeof(TargetAsset), nameof(Target.Id))]` attribute automatically on import, with opt-in `GetRowKey` duplicate checks and `Validate` (`CurrentContext`) hooks. All errors in a sheet are collected and reported together in one pass.
+- **Dry-run validation, diff preview & templates**: Added `Validate All` / `-spreadsheetValidateOnly` (validates CSVs and cross-sheet foreign keys in memory without touching assets), `PreviewDiff` (line-count diff preview with Apply/Dismiss in the window), and `GenerateTemplateCsv` / `Create CSV` starter template generation.
+- **Editor ergonomics & multi-tab efficiency**: Added opt-in auto-import on CSV save (team-shared setting in `ProjectSettings/` with a per-machine local pause, suppressed in batchmode and during pulls), an inline `Open CSV / Import / Pull & Import` Inspector header on imported `ScriptableObject` assets, `XlsxReader.ReadSheetNames`, and per-run caching of OAuth tokens, Google Sheet tab metadata, and open Excel workbooks.
+- **Built-in types**: Added invariant-culture converters for `floatP`, `Vector2`, `Vector3`, `Vector4`, `Vector2Int`, `Vector3Int`, `Color`, `Color32`, `KeyValuePair<,>`, and `GameLovers.GameData.Pair<,>`, plus `ConfigsImporter.GetDeserializers()`.
+
+**Changed**:
+- Raised the `com.gamelovers.gamedata` dependency floor to `1.1.0` for Unity-serializable `floatP` support.
+- Custom deserializers now run before built-in string, enum, and scalar conversions, and `Nullable<T>` delegates through the full parser pipeline.
+- `SingleConfigSubListImporter.GetDeserializers()` is now `virtual` with an empty default instead of `abstract`.
+
+**Fixed**:
+- Fixed `CsvParser.DictionaryParse` returning `null` on empty cells instead of an empty dictionary, and fixed paired entries truncating values that contain colons (such as URLs and timestamps).
+- Fixed `SingleConfigSubListImporter` failing with `KeyNotFoundException` on missing `Key`/`Value` headers, failing on `T[]` sub-lists, and attributing `#` sub-row errors to the header row.
+- Fixed `XlsxReader` doubling `xl/` on prefixed worksheet relationship targets and misclassifying numeric unit formats containing an unquoted `m` (such as `0.00 m`) as dates.
+- Fixed `ScriptableObjectImporter` and `Pull` failing on `CsvPath` values without a `/` directory separator.
+- Fixed `GoogleSignIn` leaving its loopback `HttpListener` open across Unity domain reloads, avoided redundant `AssetDatabase` scans on window focus, and prevented row/header clipping on narrow Editor widths.
+- Updated README install and issue links to point at `CoderGamester/Unity-Spreadsheet-Importer`.
+
 ## [1.0.0] - 2026-11-17
 
 **New**:

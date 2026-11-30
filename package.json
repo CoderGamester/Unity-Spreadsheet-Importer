@@ -2,14 +2,14 @@
   "name": "com.gamelovers.spreadsheetimporter",
   "displayName": "GameLovers Spreadsheet Importer",
   "author": "Miguel Tomas",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "unity": "6000.0",
   "license": "MIT",
   "description": "Imports Google Sheets, Excel worksheets, and CSV files into ScriptableObject assets in the Editor, with an optional JSON copy for remotely delivered content.",
   "type": "tool",
   "dependencies": {
     "com.unity.nuget.newtonsoft-json": "2.0.0",
-    "com.gamelovers.gamedata": "1.0.0"
+    "com.gamelovers.gamedata": "1.1.0"
   },
   "samples": [
     {
