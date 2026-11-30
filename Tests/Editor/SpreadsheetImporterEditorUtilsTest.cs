@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using GameLovers.GameData;
 using Newtonsoft.Json.Linq;
 using NSubstitute;
 using NUnit.Framework;
@@ -11,6 +12,64 @@ namespace GameLovers.SpreadsheetImporter.Editor.Tests
 {
 	public class SpreadsheetImporterEditorUtilsTest
 	{
+		public struct MockHeroLevel
+		{
+			[GameLovers.GameData.Range(1, 100)]
+			public int Level;
+			public float Multiplier;
+		}
+
+		public struct MockHeroRow
+		{
+			[Required]
+			public string Id;
+			[GameLovers.GameData.Range(1, 500)]
+			public int Power;
+			public List<MockHeroLevel> Levels;
+		}
+
+		public sealed class MockHeroConfigs : ScriptableObject, IConfigsContainer<MockHeroRow>
+		{
+			public List<MockHeroRow> Configs { get; set; }
+		}
+
+		// Abstract so TypeCache importer discovery ignores it (see Tests/AGENTS.md).
+		public abstract class MockHeroImporterBase : ConfigsImporter<MockHeroRow, MockHeroConfigs>
+		{
+			protected override object GetRowKey(MockHeroRow config) => config.Id;
+		}
+
+		public struct MockSingleConfig
+		{
+			[Required]
+			public string Title;
+		}
+
+		public sealed class MockSingleConfigs : ScriptableObject, ISingleConfigContainer<MockSingleConfig>
+		{
+			public MockSingleConfig Config { get; set; }
+		}
+
+		public abstract class MockSingleImporterBase : SingleConfigSubListImporter<MockSingleConfig, MockSingleConfigs>
+		{
+		}
+
+		public struct MockLootRow
+		{
+			public int Id;
+			[ForeignKey(typeof(MockHeroConfigs), nameof(MockHeroRow.Id))]
+			public string OwnerHeroId;
+		}
+
+		public sealed class MockLootConfigs : ScriptableObject, IConfigsContainer<MockLootRow>
+		{
+			public List<MockLootRow> Configs { get; set; }
+		}
+
+		public abstract class MockLootImporterBase : ConfigsImporter<MockLootRow, MockLootConfigs>
+		{
+		}
+
 		private const string Sheet = "https://docs.google.com/spreadsheets/d/SHEET_id-1";
 
 		private ISpreadsheetImporter _importer;
@@ -53,8 +112,8 @@ namespace GameLovers.SpreadsheetImporter.Editor.Tests
 
 		[Test]
 		// ADMIT: SpreadsheetImporterEditorUtils.Run reports how many data rows each importer imported.
-		// RCR: SpreadsheetImporterEditorUtils.cs Run — change `result.Rows = Import(importer);` to `Import(importer);`
-		// → RED (Rows is 0). 2026-11-16
+		// RCR: SpreadsheetImporterEditorUtils.cs Run — change `result.Rows = Import(importer, context);` to
+		// `Import(importer, context);` → RED (Rows is 0). 2026-11-26
 		public void Run_SuccessfulImport_ReportsTheRowCountWithoutError()
 		{
 			var report = SpreadsheetImporterEditorUtils.Run(new[] { _importer }, false, null);
@@ -229,6 +288,196 @@ namespace GameLovers.SpreadsheetImporter.Editor.Tests
 			var url = SpreadsheetImporterEditorUtils.GoogleSheetCsvUrl(Sheet + "/edit#gid=5", " COPY_id ");
 
 			Assert.AreEqual("https://docs.google.com/spreadsheets/d/COPY_id/export?format=csv&gid=5", url);
+		}
+
+		[Test]
+		// ADMIT: SpreadsheetImporterEditorUtils.Import maps every issue in a multi-error SpreadsheetImportException
+		// to its 1-based CSV file line and joins them with newlines.
+		// RCR: SpreadsheetImporterEditorUtils.cs Import — loop `i < 1` instead of `i < e.Errors.Count` → RED (only line 2). 2026-11-26
+		public void Run_MultiErrorImporter_FormatsEveryRowWithExactCsvFileLine()
+		{
+			File.WriteAllText(_csvPath, "Name\nA\n$comment\nB\nC\n");
+			_importer.When(importer => importer.Import(Arg.Any<List<Dictionary<string, string>>>()))
+				.Do(_ => throw new SpreadsheetImportException(new[]
+				{
+					new ImportIssue(0, "first bad"),
+					new ImportIssue(2, "third bad")
+				}));
+			var expected = $"{_csvPath}:2: first bad\n{_csvPath}:5: third bad";
+
+			LogAssert.Expect(LogType.Error, expected);
+
+			var report = SpreadsheetImporterEditorUtils.Run(new[] { _importer }, false, null);
+
+			Assert.AreEqual(1, report.Failed);
+			Assert.AreEqual(expected, report.Results[0].Error);
+		}
+
+		[Test]
+		// ADMIT: ScriptableObjectImporter.DefaultAssetPath falls back to `Assets/` when CsvPath has no directory
+		// separator and normalizes backslashes.
+		// RCR: ConfigsImporter.cs DefaultAssetPath — remove `slash > 0` fallback → RED (ArgumentOutOfRangeException). 2026-11-26
+		public void DefaultAssetPath_NoSlashOrBackslashCsvPath_BuildsValidAssetPath()
+		{
+			Assert.AreEqual("Assets/MockHeroConfigs.asset",
+				ScriptableObjectImporter<MockHeroConfigs>.DefaultAssetPath("Items.csv", "MockHeroConfigs"));
+			Assert.AreEqual("Assets/Data/MockHeroConfigs.asset",
+				ScriptableObjectImporter<MockHeroConfigs>.DefaultAssetPath("Assets\\Data\\Items.csv", "MockHeroConfigs"));
+		}
+
+		[Test]
+		// ADMIT: ConfigsImporter.ParseRows groups continuation rows into the parent row's vertical list and rejects
+		// an orphaned first-row continuation.
+		// RCR: ConfigsImporter.cs ParseRows — disable `CsvParser.IsContinuationRow` check → RED. 2026-11-26
+		public void ConfigsImporter_ContinuationRows_GroupsLevelsAndRejectsOrphanedFirstRow()
+		{
+			var importer = Substitute.ForPartsOf<MockHeroImporterBase>();
+			var validRows = CsvParser.ConvertCsv(
+				"Id,Power,Levels.Level,Levels.Multiplier\n" +
+				"HERO1,100,1,1.0\n" +
+				",,2,1.5\n" +
+				"HERO2,200,1,1.0\n");
+
+			var configs = importer.ParseRows(validRows);
+
+			Assert.AreEqual(2, configs.Count);
+			Assert.AreEqual(2, configs[0].Levels.Count);
+			Assert.AreEqual(2, configs[0].Levels[1].Level);
+			Assert.AreEqual(1.5f, configs[0].Levels[1].Multiplier);
+			Assert.AreEqual(1, configs[1].Levels.Count);
+
+			var orphanRows = CsvParser.ConvertCsv(
+				"Id,Power,Levels.Level,Levels.Multiplier\n" +
+				",,1,1.0\n");
+			var exception = Assert.Throws<SpreadsheetImportException>(() => importer.ParseRows(orphanRows));
+
+			Assert.AreEqual(0, exception.Row);
+			StringAssert.Contains("no parent row", exception.Message);
+		}
+
+		[Test]
+		// ADMIT: ConfigsImporter.ParseRows collects parse, duplicate-key, and ValidationAttribute failures across all
+		// rows in one pass instead of aborting on the first failure.
+		// RCR: ConfigsImporter.cs ParseRows — rethrow inside row catch → RED (Errors.Count is 1, not 3). 2026-11-26
+		public void ConfigsImporter_ParseValidationAndDuplicates_CollectsAllErrorsInOnePass()
+		{
+			var importer = Substitute.ForPartsOf<MockHeroImporterBase>();
+			var rows = CsvParser.ConvertCsv(
+				"Id,Power,Levels.Level,Levels.Multiplier\n" +
+				"HERO1,999,1,1.0\n" +
+				"HERO2,bad,1,1.0\n" +
+				"HERO1,50,1,1.0\n");
+
+			var exception = Assert.Throws<SpreadsheetImportException>(() => importer.ParseRows(rows));
+
+			Assert.AreEqual(3, exception.Errors.Count);
+			Assert.IsTrue(exception.Errors[0].Row == 1 && exception.Errors[0].Message.Contains("Column 'Power'"));
+			Assert.IsTrue(exception.Errors[1].Row == 2 && exception.Errors[1].Message.Contains("Duplicate key 'HERO1'"));
+			Assert.IsTrue(exception.Errors[2].Row == 0 && exception.Errors[2].Message.Contains("Field 'Power'"));
+		}
+
+		[Test]
+		// ADMIT: SingleConfigSubListImporter.Deserialize reports missing Key/Value columns as a header error instead
+		// of throwing KeyNotFoundException.
+		// RCR: ConfigsImporter.cs Deserialize — disable `Key`/`Value` check → RED (KeyNotFoundException). 2026-11-26
+		public void SingleConfigSubListImporter_MissingKeyValueColumns_ThrowsHeaderError()
+		{
+			var importer = Substitute.ForPartsOf<MockSingleImporterBase>();
+			var rows = CsvParser.ConvertCsv("Wrong,Header\nTitle,Hello\n");
+
+			var exception = Assert.Throws<SpreadsheetImportException>(() => importer.ParseSingle(rows));
+
+			Assert.AreEqual(SpreadsheetImportException.HeaderRow, exception.Row);
+			StringAssert.Contains("'Key' and 'Value'", exception.Message);
+		}
+
+		[Test]
+		// ADMIT: SpreadsheetImporterEditorUtils.Validate shares an ImportContext across importers in order so
+		// cross-sheet [ForeignKey] checks see upstream rows in memory without creating assets on disk.
+		// RCR: ImportContext.cs FindAsset — disable `_inMemoryAssets` lookup → RED (valid HERO1 also fails). 2026-11-26
+		public void Validate_CrossSheetForeignKeyAndDryRun_ValidatesInMemoryWithoutCreatingAsset()
+		{
+			var heroCsv = Path.Combine(Path.GetTempPath(), $"Heroes-{Guid.NewGuid():N}.csv");
+			var lootCsv = Path.Combine(Path.GetTempPath(), $"Loot-{Guid.NewGuid():N}.csv");
+
+			try
+			{
+				File.WriteAllText(heroCsv, "Id,Power,Levels.Level,Levels.Multiplier\nHERO1,100,1,1.0\n");
+				File.WriteAllText(lootCsv, "Id,OwnerHeroId\n1,HERO1\n2,MISSING\n");
+
+				var heroImporter = Substitute.ForPartsOf<MockHeroImporterBase>();
+				var lootImporter = Substitute.ForPartsOf<MockLootImporterBase>();
+
+				heroImporter.CsvPath.Returns(heroCsv);
+				lootImporter.CsvPath.Returns(lootCsv);
+
+				LogAssert.Expect(LogType.Error, $"{lootCsv}:3: Field 'OwnerHeroId': foreign key 'MISSING' not found in MockHeroConfigs.Id");
+
+				var report = SpreadsheetImporterEditorUtils.Validate(new ISpreadsheetImporter[] { heroImporter, lootImporter });
+
+				Assert.AreEqual(1, report.Failed);
+				Assert.AreEqual(1, report.Results[0].Rows);
+				Assert.IsTrue(string.IsNullOrEmpty(report.Results[0].Error));
+				StringAssert.Contains("MISSING", report.Results[1].Error);
+				Assert.IsNull(SpreadsheetImporterEditorUtils.FindAsset(typeof(MockHeroConfigs)));
+			}
+			finally
+			{
+				File.Delete(heroCsv);
+				File.Delete(lootCsv);
+			}
+		}
+
+		[Test]
+		// ADMIT: SpreadsheetImporterEditorUtils.PreviewDiff parses into a temporary in-memory asset and reports
+		// IsNewAsset and line counts without writing any asset to disk.
+		// RCR: SpreadsheetImporterEditorUtils.cs PreviewDiff — force `isNew = false` → RED (IsNewAsset is false). 2026-11-26
+		public void PreviewDiff_NewAsset_ComputesLineDiffWithoutCreatingAsset()
+		{
+			var heroCsv = Path.Combine(Path.GetTempPath(), $"Preview-{Guid.NewGuid():N}.csv");
+
+			try
+			{
+				File.WriteAllText(heroCsv, "Id,Power,Levels.Level,Levels.Multiplier\nHERO1,100,1,1.0\n");
+
+				var heroImporter = Substitute.ForPartsOf<MockHeroImporterBase>();
+
+				heroImporter.CsvPath.Returns(heroCsv);
+
+				var diff = SpreadsheetImporterEditorUtils.PreviewDiff(heroImporter);
+
+				Assert.IsTrue(diff.IsNewAsset);
+				Assert.IsTrue(diff.HasChanges);
+				Assert.AreEqual(1, diff.Rows);
+				Assert.Greater(diff.AddedLines, 0);
+				Assert.IsNull(SpreadsheetImporterEditorUtils.FindAsset(typeof(MockHeroConfigs)));
+			}
+			finally
+			{
+				File.Delete(heroCsv);
+			}
+		}
+
+		[Test]
+		// ADMIT: SpreadsheetCsvPostprocessor.MatchAutoImportImporters suppresses auto-import in batchmode, during
+		// active Pull/Run scopes, and when disabled, and matches only importer CSV paths otherwise.
+		// RCR: SpreadsheetCsvPostprocessor.cs MatchAutoImportImporters — disable guard check → RED (returns importer in batchmode). 2026-11-26
+		public void MatchAutoImportImporters_BatchmodeActiveRunAndToggleGuards_FiltersCorrectly()
+		{
+			var importer = Substitute.For<ISpreadsheetImporter>();
+
+			importer.CsvPath.Returns("Assets/Data/Items.csv");
+
+			var importers = new[] { importer };
+			var paths = new[] { "Assets\\Data\\Items.csv", "Assets/Data/Other.asset" };
+
+			Assert.IsEmpty(SpreadsheetCsvPostprocessor.MatchAutoImportImporters(true, false, true, paths, importers));
+			Assert.IsEmpty(SpreadsheetCsvPostprocessor.MatchAutoImportImporters(false, true, true, paths, importers));
+			Assert.IsEmpty(SpreadsheetCsvPostprocessor.MatchAutoImportImporters(false, false, false, paths, importers));
+
+			var matched = SpreadsheetCsvPostprocessor.MatchAutoImportImporters(false, false, true, paths, importers);
+
+			CollectionAssert.AreEqual(importers, matched);
 		}
 	}
 }

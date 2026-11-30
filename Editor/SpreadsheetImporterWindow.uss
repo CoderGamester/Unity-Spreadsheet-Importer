@@ -3,18 +3,49 @@
 }
 
 .importer-toolbar {
+    flex-shrink: 0;
     flex-direction: row;
+    flex-wrap: wrap;
     align-items: center;
     margin-bottom: 4px;
 }
 
 .importer-toolbar__summary {
     flex-grow: 1;
+    white-space: normal;
     -unity-text-align: middle-right;
     opacity: 0.7;
 }
 
+.importer-auto-import {
+    flex-shrink: 0;
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    margin: 2px 0 4px 0;
+}
+
+.importer-row__preview {
+    flex-direction: row;
+    flex-wrap: wrap;
+    align-items: center;
+    margin-top: 4px;
+    padding: 4px 6px;
+    border-width: 1px;
+    border-radius: 3px;
+    border-color: rgba(128, 128, 128, 0.35);
+}
+
+.importer-row__preview-text {
+    flex-basis: 174px;
+    flex-grow: 1;
+    flex-shrink: 1;
+    min-width: 0;
+    white-space: normal;
+}
+
 .importer-google {
+    flex-shrink: 0;
     margin: 4px 0;
     padding: 4px;
     border-width: 1px;
@@ -65,18 +96,32 @@
 
 .importer-row__header {
     flex-direction: row;
+    flex-wrap: wrap;
     align-items: center;
 }
 
 .importer-row__labels {
+    flex-basis: 184px;
     flex-grow: 1;
     flex-shrink: 1;
     min-width: 0;
     overflow: hidden;
 }
 
+.importer-actions {
+    flex-direction: row;
+    flex-wrap: wrap;
+    max-width: 100%;
+}
+
+.importer-toolbar > Button,
+.importer-actions > Button {
+    flex-shrink: 0;
+}
+
 .importer-row__title {
     flex-direction: row;
+    flex-wrap: wrap;
     align-items: center;
 }
 
@@ -96,6 +141,15 @@
 .importer-row__status {
     margin-top: 2px;
     opacity: 0.7;
+}
+
+.importer-row__status--validated {
+    color: #246635;
+    opacity: 1;
+}
+
+.importer-window--dark .importer-row__status--validated {
+    color: #92D29D;
 }
 
 .importer-row__path {

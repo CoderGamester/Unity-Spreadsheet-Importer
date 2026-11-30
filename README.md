@@ -28,8 +28,8 @@ Git dependencies are not resolved transitively by Unity. Install GameData and th
 ```json
 {
   "dependencies": {
-    "com.gamelovers.gamedata": "https://github.com/CoderGamester/Unity-GameData.git#1.0.3",
-    "com.gamelovers.spreadsheetimporter": "https://github.com/CoderGamester/Unity-Spreadsheet-Importer.git#1.0.0"
+    "com.gamelovers.gamedata": "https://github.com/CoderGamester/Unity-GameData.git#1.1.0",
+    "com.gamelovers.spreadsheetimporter": "https://github.com/CoderGamester/Unity-Spreadsheet-Importer.git#1.1.0"
   }
 }
 ```
@@ -127,10 +127,11 @@ Prefer the asset unless you need the payload. Measured in a macOS standalone pla
 
 | Rule | Behavior |
 | --- | --- |
-| Fields | Columns match public field names, case-sensitive |
-| Unknown or missing columns | The import fails. Prefix a header with `$` to ignore the column, mark a field `[ParseIgnore]`, or override `StrictColumns` |
+| Fields | Columns match public field names, case-sensitive; use `.` for nested structs (`Stats.Hp`), `:` for multi-column lists/dictionaries (`Tags:1`, `Drops:0.Id`, `Texts:en`), and blank leading columns for multi-row list continuations (`Levels.Level`) |
+| Unknown or missing columns | The import fails. Prefix a header or row with `$` to ignore it, mark a field `[ParseIgnore]`, or override `StrictColumns` |
+| Validation | `GameLovers.GameData` `ValidationAttribute`s (`[Required]`, `[Range]`, `[MinLength]`, and custom subclasses) and `[ForeignKey(typeof(TargetAsset), nameof(Target.Id))]` run automatically; override `GetRowKey` for duplicate-key checks and `Validate` (with `CurrentContext`) for custom cross-sheet checks. All errors in a sheet are collected in one pass |
 | Empty file | A CSV file with no data rows fails the import instead of emptying the asset |
-| Cell values | Numbers, enums, strings, dates, nullable values, lists and arrays (`1,2,3`), pairs (`1>2`), and dictionaries; custom parsers for the rest |
+| Cell values | Numbers, enums, strings, dates, nullable values, `floatP`, Unity vectors/colors (`Vector2/3/4`, `Vector2Int/3Int`, `Color`, `Color32`), lists and arrays (`1,2,3`), pairs (`1>2`), and dictionaries; override `GetDeserializers` for custom types |
 | Numbers and dates | Invariant culture: `1.5`, never `1,5` |
 | CSV dialect | Quoted cells may contain commas, doubled quotes, and line breaks; CRLF and LF files both work |
 | Order | Importers run one after another; `[ImportOrder(n)]` runs lower numbers first |
@@ -149,6 +150,7 @@ Unity -batchmode -projectPath . -executeMethod GameLovers.SpreadsheetImporter.Ed
 | --- | --- |
 | `-spreadsheetImporters ItemConfigsImporter,EnemyConfigsImporter` | Run only these importers, by type name; an unknown name fails the run and lists the available importers |
 | `-spreadsheetPull` | Pull each upstream source into its CSV file before importing |
+| `-spreadsheetValidateOnly` | Dry-run validate CSVs in memory (including cross-sheet foreign keys) without modifying any `.asset` or `.json` file |
 | `-spreadsheetId <id>` | Pull every Google Sheet source from another spreadsheet, such as a duplicate |
 | `-spreadsheetServiceAccountKey <path>` | Pull private Google Sheets with a service-account key. Without it, a run on a machine where someone signed in uses that sign-in |
 | `-spreadsheetReport <path>` | Write a JSON report; an earlier report at that path is deleted first |
@@ -171,7 +173,7 @@ The run exits non-zero when any importer fails. The report lists every importer,
 
 ## Editor tools and sample
 
-`Tools/GameLovers/Spreadsheet Importer/` holds **Import All**, **Pull And Import All**, and **Open Window**. The window lists every importer with a CSV, Excel, or Google Sheet badge and four buttons: **Open Source**, **Pull And Import**, **Import**, and **Select Asset**. After a run, each row shows its result: the number of imported rows, or the error with its file and line. A pull shows a progress bar and can be cancelled. The **Google sign-in** section above the rows shows who is signed in and holds **Set Up**, **Sign In With Google**, and **Sign Out**.
+`Tools/GameLovers/Spreadsheet Importer/` holds **Import All**, **Pull And Import All**, **Validate All**, and **Open Window**. The window lists every importer with a CSV, Excel, or Google Sheet badge and action buttons (**Create CSV** when missing, **Open Source**, **Pull And Import**, **Preview** diff before saving, **Import**, and **Select Asset**), plus an opt-in **Auto-import on CSV save** toggle (shared in `ProjectSettings/`, with a per-machine **Pause locally** switch). Imported `ScriptableObject` assets also show an inline **Open CSV / Import / Pull & Import** strip in the Inspector header. After a run, each row shows its result: the number of imported rows, or the error with its file and line. A pull shows a progress bar and can be cancelled. The **Google sign-in** section above the rows shows who is signed in and holds **Set Up**, **Sign In With Google**, and **Sign Out**.
 
 The **Spreadsheet Import** sample has one importer per source, with the CSV files, an Excel workbook, the imported assets, and a JSON payload to compare against. Import it from Package Manager and read its README.
 

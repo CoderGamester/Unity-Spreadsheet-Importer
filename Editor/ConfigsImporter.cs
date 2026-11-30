@@ -1,6 +1,8 @@
 using System;
+using System.Collections;
 using System.Collections.Generic;
 using System.IO;
+using System.Reflection;
 using GameLovers.GameData;
 using UnityEditor;
 using UnityEngine;
@@ -34,11 +36,27 @@ namespace GameLovers.SpreadsheetImporter.Editor
 	}
 
 	/// <summary>
+	/// Internal contract enabling dry-run validation, diff preview, cross-sheet context propagation, and template
+	/// CSV generation for ScriptableObject-backed importers.
+	/// </summary>
+	internal interface IContextAwareImporter
+	{
+		/// <summary>Runs a persisted import while sharing <paramref name="context"/> with sibling importers.</summary>
+		void ImportWithContext(List<Dictionary<string, string>> data, ImportContext context);
+
+		/// <summary>Parses and validates into a temporary in-memory asset without writing to disk.</summary>
+		ScriptableObject ImportToMemory(List<Dictionary<string, string>> data, ImportContext context);
+
+		/// <summary>Generates a starter CSV matching this importer's expected schema, or null if unsupported.</summary>
+		string GenerateTemplateCsv(bool includeTypeHints = true);
+	}
+
+	/// <summary>
 	/// Imports a CSV file into the single asset of <typeparamref name="TScriptableObject"/> type, creating it
 	/// next to the CSV file when the project has none.
 	/// </summary>
 	public abstract class ScriptableObjectImporter<TScriptableObject> :
-		IScriptableObjectImporter, ISpreadsheetImporter where TScriptableObject : ScriptableObject
+		IScriptableObjectImporter, ISpreadsheetImporter, IContextAwareImporter where TScriptableObject : ScriptableObject
 	{
 		/// <inheritdoc />
 		public abstract string CsvPath { get; }
@@ -55,34 +73,119 @@ namespace GameLovers.SpreadsheetImporter.Editor
 		/// <inheritdoc />
 		public Type ScriptableObjectType => typeof(TScriptableObject);
 
+		/// <summary>Active cross-sheet lookup context during import or dry-run validation.</summary>
+		protected ImportContext CurrentContext { get; private set; }
+
 		/// <inheritdoc />
 		public void Import(List<Dictionary<string, string>> data)
 		{
-			var type = typeof(TScriptableObject);
-			var scriptableObject = SpreadsheetImporterEditorUtils.FindAsset(type) as TScriptableObject;
-			var isNew = scriptableObject == null;
-			var path = isNew
-						   ? $"{CsvPath.Substring(0, CsvPath.LastIndexOf('/'))}/{type.Name}.asset"
-						   : AssetDatabase.GetAssetPath(scriptableObject);
+			var ownsContext = CurrentContext == null;
 
-			if (isNew)
+			if (ownsContext)
 			{
-				scriptableObject = ScriptableObject.CreateInstance<TScriptableObject>();
+				CurrentContext = new ImportContext();
 			}
 
-			OnImport(scriptableObject, data);
-
-			if (isNew)
+			try
 			{
-				AssetDatabase.CreateAsset(scriptableObject, path);
+				var type = typeof(TScriptableObject);
+				var scriptableObject = SpreadsheetImporterEditorUtils.FindAsset(type) as TScriptableObject;
+				var isNew = scriptableObject == null;
+				var path = isNew
+							   ? DefaultAssetPath(CsvPath, type.Name)
+							   : AssetDatabase.GetAssetPath(scriptableObject);
+
+				if (isNew)
+				{
+					scriptableObject = ScriptableObject.CreateInstance<TScriptableObject>();
+				}
+
+				OnImport(scriptableObject, data);
+
+				if (isNew)
+				{
+					AssetDatabase.CreateAsset(scriptableObject, path);
+				}
+
+				EditorUtility.SetDirty(scriptableObject);
+				CurrentContext.RegisterAsset(type, scriptableObject);
+				OnImportComplete(scriptableObject);
+
+				if (WriteJsonPayload)
+				{
+					File.WriteAllText(Path.ChangeExtension(path, ".json"), JsonUtility.ToJson(scriptableObject));
+				}
 			}
-
-			EditorUtility.SetDirty(scriptableObject);
-			OnImportComplete(scriptableObject);
-
-			if (WriteJsonPayload)
+			finally
 			{
-				File.WriteAllText(Path.ChangeExtension(path, ".json"), JsonUtility.ToJson(scriptableObject));
+				if (ownsContext)
+				{
+					CurrentContext = null;
+				}
+			}
+		}
+
+		/// <summary>
+		/// Generates a starter CSV matching this importer's expected schema, or null when unsupported.
+		/// </summary>
+		public virtual string GenerateTemplateCsv(bool includeTypeHints = true)
+		{
+			return null;
+		}
+
+		/// <summary>
+		/// Builds the default asset path beside <paramref name="csvPath"/>, falling back to <c>Assets/</c>.
+		/// </summary>
+		internal static string DefaultAssetPath(string csvPath, string typeName)
+		{
+			var normalized = (csvPath ?? string.Empty).Replace('\\', '/');
+			var slash = normalized.LastIndexOf('/');
+			var folder = slash > 0 ? normalized.Substring(0, slash) : "Assets";
+
+			return $"{folder}/{typeName}.asset";
+		}
+
+		/// <inheritdoc />
+		internal void ImportWithContext(List<Dictionary<string, string>> data, ImportContext context)
+		{
+			var previous = CurrentContext;
+
+			CurrentContext = context ?? new ImportContext();
+
+			try
+			{
+				Import(data);
+			}
+			finally
+			{
+				CurrentContext = previous;
+			}
+		}
+
+		/// <inheritdoc />
+		internal ScriptableObject ImportToMemory(List<Dictionary<string, string>> data, ImportContext context)
+		{
+			var previous = CurrentContext;
+			var candidate = ScriptableObject.CreateInstance<TScriptableObject>();
+
+			candidate.hideFlags = HideFlags.HideAndDontSave;
+			CurrentContext = context ?? new ImportContext();
+
+			try
+			{
+				OnImport(candidate, data);
+				CurrentContext.RegisterAsset(typeof(TScriptableObject), candidate);
+
+				return candidate;
+			}
+			catch
+			{
+				UnityEngine.Object.DestroyImmediate(candidate);
+				throw;
+			}
+			finally
+			{
+				CurrentContext = previous;
 			}
 		}
 
@@ -94,6 +197,16 @@ namespace GameLovers.SpreadsheetImporter.Editor
 
 		/// <summary>Runs after the asset has been written and dirtied; the base implementation does nothing.</summary>
 		protected virtual void OnImportComplete(TScriptableObject scriptableObject) { }
+
+		void IContextAwareImporter.ImportWithContext(List<Dictionary<string, string>> data, ImportContext context)
+		{
+			ImportWithContext(data, context);
+		}
+
+		ScriptableObject IContextAwareImporter.ImportToMemory(List<Dictionary<string, string>> data, ImportContext context)
+		{
+			return ImportToMemory(data, context);
+		}
 	}
 
 	/// <summary>
@@ -110,10 +223,26 @@ namespace GameLovers.SpreadsheetImporter.Editor
 		/// </summary>
 		protected virtual bool StrictColumns => true;
 
+		/// <summary>
+		/// When true, <see cref="ValidationAttribute"/> and <see cref="ForeignKeyAttribute"/> attributes on
+		/// <typeparamref name="TConfig"/> fields are evaluated during import and any violation fails the import.
+		/// </summary>
+		protected virtual bool ValidateAttributes => true;
+
 		/// <inheritdoc />
-		protected override void OnImport(TScriptableObject scriptableObject, List<Dictionary<string, string>> data)
+		public override string GenerateTemplateCsv(bool includeTypeHints = true)
 		{
+			return CsvParser.GenerateTemplateCsv(typeof(TConfig), includeTypeHints);
+		}
+
+		/// <summary>Parses and validates all rows, collecting every error before returning the configs list.</summary>
+		internal List<TConfig> ParseRows(List<Dictionary<string, string>> data, ImportContext context = null)
+		{
+			var activeContext = context ?? CurrentContext;
 			var configs = new List<TConfig>(data.Count);
+			var configRows = new List<int>(data.Count);
+			var issues = new List<ImportIssue>();
+			var seenKeys = new HashSet<object>();
 
 			if (StrictColumns && data.Count > 0)
 			{
@@ -127,15 +256,81 @@ namespace GameLovers.SpreadsheetImporter.Editor
 
 			for (var i = 0; i < data.Count; i++)
 			{
+				if (CsvParser.IsContinuationRow(typeof(TConfig), data[i]))
+				{
+					if (configs.Count == 0)
+					{
+						issues.Add(new ImportIssue(i, "Continuation row has no parent row above it"));
+						continue;
+					}
+
+					try
+					{
+						object parent = configs[configs.Count - 1];
+
+						CsvParser.AppendContinuationRow(typeof(TConfig), ref parent, data[i], GetDeserializers());
+						configs[configs.Count - 1] = (TConfig)parent;
+					}
+					catch (SpreadsheetImportException e)
+					{
+						issues.AddRange(e.Errors);
+					}
+					catch (Exception e)
+					{
+						issues.Add(new ImportIssue(i, e.Message));
+					}
+
+					continue;
+				}
+
 				try
 				{
-					configs.Add(Deserialize(data[i]));
+					var config = Deserialize(data[i]);
+					var key = GetRowKey(config);
+
+					if (key != null && !seenKeys.Add(key))
+					{
+						issues.Add(new ImportIssue(i, $"Duplicate key '{key}'"));
+					}
+
+					configs.Add(config);
+					configRows.Add(i);
 				}
-				catch (Exception e) when (e is not SpreadsheetImportException)
+				catch (SpreadsheetImportException e)
 				{
-					throw new SpreadsheetImportException(i, e.Message, e);
+					issues.AddRange(e.Errors);
+				}
+				catch (Exception e)
+				{
+					issues.Add(new ImportIssue(i, e.Message));
 				}
 			}
+
+			if (ValidateAttributes)
+			{
+				for (var i = 0; i < configs.Count; i++)
+				{
+					foreach (var problem in CsvParser.ValidateValues(configs[i], activeContext))
+					{
+						issues.Add(new ImportIssue(configRows[i], problem));
+					}
+				}
+			}
+
+			Validate(configs, (row, message) => issues.Add(new ImportIssue(row, message)));
+
+			if (issues.Count > 0)
+			{
+				throw new SpreadsheetImportException(issues);
+			}
+
+			return configs;
+		}
+
+		/// <inheritdoc />
+		protected override void OnImport(TScriptableObject scriptableObject, List<Dictionary<string, string>> data)
+		{
+			var configs = ParseRows(data, CurrentContext);
 
 			scriptableObject.Configs = configs;
 		}
@@ -146,8 +341,28 @@ namespace GameLovers.SpreadsheetImporter.Editor
 		/// </summary>
 		protected virtual TConfig Deserialize(Dictionary<string, string> data)
 		{
-			return CsvParser.DeserializeTo<TConfig>(data);
+			return CsvParser.DeserializeTo<TConfig>(data, GetDeserializers());
 		}
+
+		/// <summary>Custom per-type parsers handed to <see cref="CsvParser"/> before built-in conversions.</summary>
+		protected virtual Func<string, Type, object>[] GetDeserializers()
+		{
+			return Array.Empty<Func<string, Type, object>>();
+		}
+
+		/// <summary>
+		/// Optional key extracted per row to reject duplicates during import. Return null to skip duplicate checks.
+		/// </summary>
+		protected virtual object GetRowKey(TConfig config)
+		{
+			return null;
+		}
+
+		/// <summary>
+		/// Optional post-parse validation pass over all imported configs; call <paramref name="reportError"/> with
+		/// the zero-based data row and message for each failure.
+		/// </summary>
+		protected virtual void Validate(IReadOnlyList<TConfig> configs, Action<int, string> reportError) { }
 	}
 
 	/// <summary>
@@ -159,10 +374,41 @@ namespace GameLovers.SpreadsheetImporter.Editor
 		where TConfig : struct
 		where TScriptableObject : ScriptableObject, ISingleConfigContainer<TConfig>
 	{
+		/// <summary>
+		/// When true, <see cref="ValidationAttribute"/> and <see cref="ForeignKeyAttribute"/> attributes on
+		/// <typeparamref name="TConfig"/> fields are evaluated during import and any violation fails the import.
+		/// </summary>
+		protected virtual bool ValidateAttributes => true;
+
+		/// <summary>Parses and validates the single config before returning it.</summary>
+		internal TConfig ParseSingle(List<Dictionary<string, string>> data, ImportContext context = null)
+		{
+			var activeContext = context ?? CurrentContext;
+			var config = Deserialize(data);
+			var issues = new List<ImportIssue>();
+
+			if (ValidateAttributes)
+			{
+				foreach (var problem in CsvParser.ValidateValues(config, activeContext))
+				{
+					issues.Add(new ImportIssue(SpreadsheetImportException.HeaderRow, problem));
+				}
+			}
+
+			Validate(config, (row, message) => issues.Add(new ImportIssue(row, message)));
+
+			if (issues.Count > 0)
+			{
+				throw new SpreadsheetImportException(issues);
+			}
+
+			return config;
+		}
+
 		/// <inheritdoc />
 		protected override void OnImport(TScriptableObject scriptableObject, List<Dictionary<string, string>> data)
 		{
-			scriptableObject.Config = Deserialize(data);
+			scriptableObject.Config = ParseSingle(data, CurrentContext);
 		}
 
 		/// <summary>
@@ -170,6 +416,9 @@ namespace GameLovers.SpreadsheetImporter.Editor
 		/// mapping for a single-config sheet is entirely importer-specific.
 		/// </summary>
 		protected abstract TConfig Deserialize(List<Dictionary<string, string>> data);
+
+		/// <summary>Optional post-parse validation pass over the imported config.</summary>
+		protected virtual void Validate(TConfig config, Action<int, string> reportError) { }
 	}
 
 	/// <summary>
@@ -182,10 +431,58 @@ namespace GameLovers.SpreadsheetImporter.Editor
 		where TScriptableObject : ScriptableObject, ISingleConfigContainer<TConfig>
 	{
 		/// <inheritdoc />
+		public override string GenerateTemplateCsv(bool includeTypeHints = true)
+		{
+			var rows = new List<string[]> { new[] { "Key", "Value" } };
+
+			foreach (var field in typeof(TConfig).GetFields(BindingFlags.Public | BindingFlags.Instance))
+			{
+				if (field.IsStatic || field.GetCustomAttributes(typeof(ParseIgnoreAttribute), false).Length > 0)
+				{
+					continue;
+				}
+
+				var elementType = field.FieldType.IsArray
+									  ? field.FieldType.GetElementType()
+									  : typeof(IList).IsAssignableFrom(field.FieldType) && field.FieldType.IsGenericType
+											? field.FieldType.GenericTypeArguments[0]
+											: null;
+
+				if (elementType != null && !elementType.IsPrimitive && elementType != typeof(string) && !elementType.IsEnum)
+				{
+					var subFields = elementType.GetFields(BindingFlags.Public | BindingFlags.Instance);
+					var headerRow = new List<string> { field.Name + CsvParser.SUB_LIST_SUFFIX };
+
+					foreach (var sub in subFields)
+					{
+						if (!sub.IsStatic && sub.GetCustomAttributes(typeof(ParseIgnoreAttribute), false).Length == 0)
+						{
+							headerRow.Add(sub.Name);
+						}
+					}
+
+					rows.Add(headerRow.ToArray());
+					continue;
+				}
+
+				rows.Add(new[] { field.Name, includeTypeHints ? field.FieldType.Name : string.Empty });
+			}
+
+			return CsvParser.ToCsv(rows);
+		}
+
+		/// <inheritdoc />
 		protected override TConfig Deserialize(List<Dictionary<string, string>> data)
 		{
+			if (data.Count > 0 && (!data[0].ContainsKey("Key") || !data[0].ContainsKey("Value")))
+			{
+				throw new SpreadsheetImportException(SpreadsheetImportException.HeaderRow,
+					"Single-config sheet requires 'Key' and 'Value' columns");
+			}
+
 			var config = new TConfig() as object;
 			var type = typeof(TConfig);
+			var issues = new List<ImportIssue>();
 
 			for (var i = 0; i < data.Count; i++)
 			{
@@ -200,37 +497,51 @@ namespace GameLovers.SpreadsheetImporter.Editor
 
 				if (isSubList)
 				{
-					fieldName = fieldName.Replace(CsvParser.SUB_LIST_SUFFIX, "");
+					fieldName = fieldName.Substring(0, fieldName.Length - CsvParser.SUB_LIST_SUFFIX.Length);
 				}
 
 				var field = type.GetField(fieldName);
 
 				if (field == null)
 				{
-					throw new SpreadsheetImportException(i, $"Unknown key '{fieldName}': {type.Name} has no public field " +
-													 $"with that name (prefix the key with '{CsvParser.IGNORE_COLUMN_CHAR}' to ignore the row)");
+					issues.Add(new ImportIssue(i,
+						$"Unknown key '{fieldName}': {type.Name} has no public field with that name " +
+						$"(prefix the key with '{CsvParser.IGNORE_COLUMN_CHAR}' to ignore the row)"));
+					continue;
 				}
 
 				try
 				{
 					var value = isSubList
-									? CsvParser.DeserializeSubList(data, i, field.FieldType, field.Name, GetDeserializers())
+									? CsvParser.DeserializeSubList(data, i, field.FieldType, GetDeserializers(), issues)
 									: CsvParser.DeserializeObject(row["Value"], field.FieldType, GetDeserializers());
 
 					field.SetValue(config, value);
 				}
-				catch (Exception e) when (e is not SpreadsheetImportException)
+				catch (SpreadsheetImportException e)
 				{
-					throw new SpreadsheetImportException(i, $"Key '{fieldName}': {e.Message}", e);
+					issues.AddRange(e.Errors);
 				}
+				catch (Exception e)
+				{
+					issues.Add(new ImportIssue(i, $"Key '{fieldName}': {e.Message}"));
+				}
+			}
+
+			if (issues.Count > 0)
+			{
+				throw new SpreadsheetImportException(issues);
 			}
 
 			return (TConfig)config;
 		}
 
 		/// <summary>
-		/// Custom per-type parsers handed to <c>CsvParser</c> for cell values it cannot convert itself.
+		/// Custom per-type parsers handed to <see cref="CsvParser"/> before built-in conversions.
 		/// </summary>
-		protected abstract Func<string, Type, object>[] GetDeserializers();
+		protected virtual Func<string, Type, object>[] GetDeserializers()
+		{
+			return Array.Empty<Func<string, Type, object>>();
+		}
 	}
 }

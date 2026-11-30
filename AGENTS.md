@@ -6,7 +6,7 @@ This guide adds package-specific rules to the host repository guide. Consumer us
 
 - Package: `com.gamelovers.spreadsheetimporter`; minimum Unity version and dependencies are authoritative in `package.json`.
 - The pipeline is Editor-only: an upstream (Google Sheet or Excel worksheet) is pulled into a CSV file in the project, and the CSV file is imported into a ScriptableObject asset. Nothing parses sheet data in a player.
-- Runtime assembly `GameLovers.SpreadsheetImporter` holds only `ParseIgnoreAttribute`, because config structs in player assemblies carry it. Editor namespace: `GameLovers.SpreadsheetImporter.Editor`.
+- Runtime assembly `GameLovers.SpreadsheetImporter` holds only zero-dependency attributes (`ParseIgnoreAttribute` and `ForeignKeyAttribute`), because config structs in player assemblies carry them. Editor namespace: `GameLovers.SpreadsheetImporter.Editor`.
 - This package is render-pipeline-neutral.
 
 ## Assembly boundaries
@@ -38,14 +38,21 @@ This guide adds package-specific rules to the host repository guide. Consumer us
 ## Parser invariants
 
 - `CsvParser.ConvertCsv` is quote-aware: a quoted cell may contain commas, doubled quotes, and line breaks, and CRLF, LF, and CR files read the same. A quote opens a quoted cell only at the start of a cell; anywhere else it is text. Rows whose cells are all blank are skipped. Cell values and headers are trimmed.
-- Headers that are empty or begin with `$` are ignored. A duplicate header is an error.
+- Headers that are empty or begin with `$` are ignored, and data rows whose first active column begins with `$` are skipped while keeping `rowLines` synchronized. A duplicate header is an error.
 - All scalar parsing uses the invariant culture. Never parse or format a number, date, or time with the current culture.
-- `CsvParser.DeserializeTo<T>` populates public fields, not properties, and stays lenient: missing columns and unmatched headers leave defaults. Strictness lives in `CsvParser.ValidateColumns`, which the row-list importer calls unless `StrictColumns` is overridden.
-- Headers ending in `[]` drive the single-config sub-list importer; matching is by exact field name after removing the suffix. An unknown Key is an error unless the key starts with `$`.
+- Custom deserializers run before built-in string/enum/scalar parsing, and `Nullable<T>` delegates to `Parse` for its underlying type. Built-in scalar converters cover `floatP`, `Vector2`, `Vector3`, `Vector4`, `Vector2Int`, `Vector3Int`, `Color`, and `Color32`.
+- `CsvParser.GenerateTemplateCsv` reuses the same field-traversal rules as `ValidateColumns` so generated headers always pass strict validation.
+- Dry-run validation (`Validate` / `-spreadsheetValidateOnly`) and diff preview (`PreviewDiff`) parse into `HideFlags.HideAndDontSave` in-memory assets and destroy them in `finally` without touching persisted assets or `.json` files.
+- `SpreadsheetCsvPostprocessor` is opt-in via `SpreadsheetImporterSettings.AutoImportOnCsvSave` (with per-machine `AutoImportPaused`), suppressed during `Application.isBatchMode` and `IsPullOrRunActive`, and flushes queued CSVs once via `EditorApplication.delayCall`.
+- `SpreadsheetAssetHeader` uses `UnityEditor.Editor.finishedDefaultHeaderGUI` + `EditorApplication.delayCall` instead of `[CustomEditor(typeof(ScriptableObject), true)]` so it never collides with `ConfigsScriptableObjectInspector` or mutates assets during Inspector layout.
+- `CsvParser.DeserializeTo<T>` populates public fields, not properties, and stays lenient: missing columns and unmatched headers leave defaults.
+- `ValidateColumns` and `DeserializeTo` share the same header-binding grammar: `.` for nested structs and vertical multi-row lists (`Stats.Hp`, `Levels.Level`), and `:` (split before `.`) for indexed multi-column lists (`Tags:0`, `Drops:0.Id`) and keyed dictionaries (`Texts:en`, `Texts:ui.title`). Strictness lives in `ValidateColumns`, which `ConfigsImporter` calls unless `StrictColumns` is overridden.
+- `ConfigsImporter` collects all row parse, continuation, duplicate-key (`GetRowKey`), `GameLovers.GameData.ValidationAttribute` (`ValidateAttributes`), and custom `Validate` errors in one pass before assigning `scriptableObject.Configs`, reporting every failure as newline-joined `path:line: message` entries via `SpreadsheetImportException.Errors`.
+- Headers ending in `[]` drive the single-config sub-list importer (supporting both `List<T>` and `T[]`); matching trims the suffix and requires `Key`/`Value` columns. An unknown Key is an error unless the key starts with `$`.
 - Preserve `DeserializeObject` dispatch precedence: arrays, lists, `UnitySerializedDictionary`, plain dictionaries, then scalar/JSON parsing.
-- Array and dictionary cell parsing uses the package delimiter sets. A flat dictionary representation must contain an even number of values.
-- Key/value struct detection applies only to generic value types with exactly two public fields named `Key`/`Value` or `Value1`/`Value2`.
-- `XlsxReader` returns values only: numbers and dates as invariant text, time-only and elapsed-time cells as a duration, booleans as `TRUE`/`FALSE`, formulas as their cached value. Whether a number is a date comes from the cell's number format, never from its size. A formula without a cached value and an error cell are errors.
+- Array and dictionary cell parsing uses the package delimiter sets. An empty dictionary cell returns an empty dictionary, paired entries split on only the first separator, and a flat dictionary representation must contain an even number of values.
+- Key/value pair detection applies to `KeyValuePair<,>`, `GameLovers.GameData.Pair<,>`, and generic value types with exactly two public fields named `Key`/`Value` or `Value1`/`Value2`.
+- `XlsxReader` returns values only: numbers and dates as invariant text, time-only and elapsed-time cells as a duration, booleans as `TRUE`/`FALSE`, formulas as their cached value. Whether a number is a date comes from the cell's number format, never from its size, and numeric formats carrying a bare `m` unit suffix (such as `0.00 m`) stay numbers. A formula without a cached value and an error cell are errors.
 
 ## Importer invariants
 
