@@ -1,0 +1,40 @@
+name: Package guardrails
+
+on:
+  pull_request:
+    branches: [develop, master]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: package-guardrails-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  package-guardrails:
+    name: Package guardrails
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out the package candidate
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.pull_request.head.sha }}
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check out Frameworks tooling
+        uses: actions/checkout@v7
+        with:
+          repository: CoderGamester/Frameworks
+          ref: 88847f2109692a10f18de4f4df5e0432909cdd7c
+          path: .frameworks-tooling
+          sparse-checkout: Tools
+          persist-credentials: false
+      - name: Set up Python
+        uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - name: Check assembly ownership and Unity asset metadata
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: python3 -B .frameworks-tooling/Tools/verify-package-boundaries.py . --base "$PR_BASE_SHA"
