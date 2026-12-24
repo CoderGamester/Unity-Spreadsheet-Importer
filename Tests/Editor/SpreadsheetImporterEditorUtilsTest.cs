@@ -126,6 +126,27 @@ namespace GameLovers.SpreadsheetImporter.Editor.Tests
 		}
 
 		[Test]
+		// ADMIT: This sentinel keeps concrete test fixtures out of SpreadsheetImporterEditorUtils.DiscoverImporters.
+		// RCR: none claimed against production. A concrete MockHeroImporterBase appeared in TypeCache. 2026-12-24
+		public void ImporterDiscoveryCandidates_TestAssembly_HasNoConcreteImporters()
+		{
+			var types = TypeCache.GetTypesDerivedFrom<ISpreadsheetImporter>();
+			var testAssembly = typeof(SpreadsheetImporterEditorUtilsTest).Assembly;
+			var concreteImporters = new List<string>();
+
+			CollectionAssert.Contains(types, typeof(MockHeroImporterBase), "TypeCache must include the known abstract importer.");
+			foreach (var type in types)
+			{
+				if (type.Assembly == testAssembly && !type.IsAbstract && !type.IsInterface)
+				{
+					concreteImporters.Add(type.FullName);
+				}
+			}
+
+			Assert.IsEmpty(concreteImporters, "Concrete test importers would be discovered by Import All.");
+		}
+
+		[Test]
 		// ADMIT: SpreadsheetImporterEditorUtils.Run records a failing importer's path:line error, counts it, and still
 		// runs the importers after it.
 		// RCR: SpreadsheetImporterEditorUtils.cs Run — delete `report.Failed++;` → RED (Failed is 0). 2026-11-16
