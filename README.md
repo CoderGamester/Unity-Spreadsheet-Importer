@@ -40,7 +40,7 @@ Coming from `com.gamelovers.googlesheetimporter`? Follow [MIGRATION.md](MIGRATIO
 
 ## First success
 
-Put configuration types in a runtime assembly, then put the importer in an `Editor/` folder or Editor-only asmdef.
+Save the configuration types in `Assets/ItemConfigs.cs` in a runtime assembly.
 
 ```csharp
 // Runtime assembly
@@ -58,6 +58,8 @@ public sealed class ItemConfigs : ScriptableObject, IConfigsContainer<ItemConfig
     public List<ItemConfig> Configs { get => _configs; set => _configs = value; }
 }
 ```
+
+Save the importer as `Assets/Editor/ItemConfigsImporter.cs`. If you use assembly definitions, put `ItemConfigs.cs` in a runtime assembly that references `GameLovers.GameData`. The importer’s Editor-only assembly must reference that runtime assembly, `GameLovers.GameData`, and `GameLovers.SpreadsheetImporter.Editor`.
 
 ```csharp
 // Editor-only assembly
@@ -136,15 +138,15 @@ Prefer the asset unless you need the payload. Measured in a macOS standalone pla
 | Cell values | Numbers, enums, strings, dates, nullable values, `floatP`, Unity vectors/colors (`Vector2/3/4`, `Vector2Int/3Int`, `Color`, `Color32`), lists and arrays (`1,2,3`), pairs (`1>2`), and dictionaries; override `GetDeserializers` for custom types |
 | Numbers and dates | Invariant culture: `1.5`, never `1,5` |
 | CSV dialect | Quoted cells may contain commas, doubled quotes, and line breaks; CRLF and LF files both work |
-| Order | `[ImportOrder(n)]` sets the report and callback order. The upcoming release checks references between selected built-in importers against all of their current CSV rows |
+| Order | `[ImportOrder(n)]` sets the report and callback order. Cross-sheet validation uses the current CSV rows from all selected built-in importers |
 
 Three base classes cover the sheet shapes: `ConfigsImporter` (one row per config), `SingleConfigImporter` (the whole sheet is one config), and `SingleConfigSubListImporter` (Key/Value rows with nested lists). Implement `ISpreadsheetImporter` directly to generate code or write anything else.
 
-Select both sheets when validating a change to their relationship. In the upcoming release, a removed key fails
-validation even if the previous asset on disk still contains it. For a sheet outside the selection, validation
-uses its saved asset. If validation or an output write fails, the selected built-in imports restore their prior
-assets and JSON payloads. Newly created assets from that batch are removed. A direct `ISpreadsheetImporter`
-implementation owns its own writes, and custom hooks own any side effects outside the managed outputs.
+Select both sheets when validating a change to their relationship. A removed key fails validation even if
+the previous asset on disk still contains it. For a sheet outside the selection, validation uses its saved
+asset. If validation or an output write fails, the selected built-in imports restore their prior assets and
+JSON payloads. Newly created assets from that batch are removed. A direct `ISpreadsheetImporter` implementation
+owns its own writes, and custom hooks own any side effects outside the managed outputs.
 
 ## Headless and agent workflow
 
@@ -159,13 +161,13 @@ Unity -batchmode -projectPath . -executeMethod GameLovers.SpreadsheetImporter.Ed
 | `-spreadsheetImporters ItemConfigsImporter,EnemyConfigsImporter` | Run only these importers, by type name; an unknown name fails the run and lists the available importers |
 | `-spreadsheetPull` | Pull each upstream source into its CSV file before importing |
 | `-spreadsheetValidateOnly` | Check schemas and cross-sheet foreign keys in memory with the importer base classes. Direct implementations of `ISpreadsheetImporter` get CSV format checks only |
-| `-spreadsheetValidateStrict` (upcoming) | Run dry validation and fail if any selected importer only supports CSV format checks |
+| `-spreadsheetValidateStrict` | Run dry validation and fail if any selected importer only supports CSV format checks |
 | `-spreadsheetId <id>` | Pull every Google Sheet source from another spreadsheet, such as a duplicate |
 | `-spreadsheetServiceAccountKey <path>` | Pull private Google Sheets with a service-account key. Without it, a run on a machine where someone signed in uses that sign-in |
 | `-spreadsheetReport <path>` | Write a JSON report; an earlier report at that path is deleted first |
 
-Dry runs leave imported assets and JSON payloads untouched. In the upcoming release, a dry-run result with
-`ValidationIsPartial: true` means validation is limited to the CSV format. Use strict validation for CI jobs
+Dry runs leave imported assets and JSON payloads untouched. A dry-run result with `ValidationIsPartial: true`
+means validation is limited to the CSV format. Use strict validation for CI jobs
 that require the schema and data checks provided by the importer base classes.
 
 The run exits non-zero when any importer fails. The report lists every importer, and each error names the file and line:
