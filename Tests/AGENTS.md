@@ -72,9 +72,9 @@ Benchmarks use the inverted check: removing the workload from the measured body 
   - `GoogleSignInTest`: PKCE, the consent URL, client files, the redirect reply, and the id token.
 - The live sign-in and Google's endpoints are not covered.
 - `GoogleServiceAccountTest` generates its RSA key in memory and encodes it as PKCS#8 itself. Never commit a private key or a service-account JSON file, even a throwaway one: the repository is public and secret scanners flag them.
-- The test assembly references the package Editor assembly, where the parser and readers live, plus the runtime and GameData assemblies and Newtonsoft.Json. `InternalsVisibleTo` exposes the command-line helpers to it. Do not claim coverage of downloads, importer discovery, the window, or `AssetDatabase` writes from this suite.
+- The test assembly references the package Editor assembly, where the parser and readers live, plus the runtime and GameData assemblies and Newtonsoft.Json. `InternalsVisibleTo` exposes the command-line helpers to it. The import tests exercise `AssetDatabase` writes and rollback, including GUID preservation. Downloads and the window require an imported sample run.
 - `XlsxReaderTest` writes each workbook it needs into the temp folder from inline XML and deletes it in teardown. Do not add binary workbook fixtures.
-- Test importers are NSubstitute substitutes of `ISpreadsheetImporter`. Never declare a concrete `ISpreadsheetImporter` class in the test assembly: importer discovery would find it, and it would appear in the window and in `ImportAll`.
+- Test importers are NSubstitute substitutes of `ISpreadsheetImporter`. The TypeCache test keeps concrete test importers out of the window and `ImportAll`. Keep shared test importer bases abstract.
 
 ## Adding coverage
 
