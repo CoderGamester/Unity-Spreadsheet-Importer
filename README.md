@@ -29,10 +29,12 @@ Git dependencies are not resolved transitively by Unity. Install GameData and th
 {
   "dependencies": {
     "com.gamelovers.gamedata": "https://github.com/CoderGamester/Unity-GameData.git#1.1.0",
-    "com.gamelovers.spreadsheetimporter": "https://github.com/CoderGamester/Unity-Spreadsheet-Importer.git#1.2.0"
+    "com.gamelovers.spreadsheetimporter": "https://github.com/CoderGamester/Unity-Spreadsheet-Importer.git#master"
   }
 }
 ```
+
+This example follows the release branch. To pin an exact version, replace `master` with a tag from [GitHub Releases](https://github.com/CoderGamester/Unity-Spreadsheet-Importer/releases).
 
 Coming from `com.gamelovers.googlesheetimporter`? Follow [MIGRATION.md](MIGRATION.md).
 
