@@ -66,6 +66,7 @@ namespace GameLovers.SpreadsheetImporter.Editor
 		private const string ImportersArg = "-spreadsheetImporters";
 		private const string PullArg = "-spreadsheetPull";
 		private const string ValidateOnlyArg = "-spreadsheetValidateOnly";
+		private const string ValidateStrictArg = "-spreadsheetValidateStrict";
 		private const string SpreadsheetIdArg = "-spreadsheetId";
 		private const string ReportArg = "-spreadsheetReport";
 		private const string ServiceAccountKeyArg = "-spreadsheetServiceAccountKey";
@@ -117,7 +118,8 @@ namespace GameLovers.SpreadsheetImporter.Editor
 
 		/// <summary>
 		/// Headless entry point for <c>-executeMethod</c>. Reads <c>-spreadsheetImporters A,B</c>,
-		/// <c>-spreadsheetPull</c>, <c>-spreadsheetValidateOnly</c>, <c>-spreadsheetId &lt;id&gt;</c>, and
+		/// <c>-spreadsheetPull</c>, <c>-spreadsheetValidateOnly</c>, <c>-spreadsheetValidateStrict</c>,
+		/// <c>-spreadsheetId &lt;id&gt;</c>, and
 		/// <c>-spreadsheetReport &lt;path&gt;</c> from the command line, writes the JSON report when asked, and throws
 		/// when any importer fails so the process exits non-zero.
 		/// </summary>
@@ -132,9 +134,10 @@ namespace GameLovers.SpreadsheetImporter.Editor
 			}
 
 			var importers = SelectImporters(DiscoverImporters(), ArgValue(args, ImportersArg));
-			var validateOnly = Array.IndexOf(args, ValidateOnlyArg) >= 0;
+			var requireDomainValidation = Array.IndexOf(args, ValidateStrictArg) >= 0;
+			var validateOnly = requireDomainValidation || Array.IndexOf(args, ValidateOnlyArg) >= 0;
 			var report = validateOnly
-							 ? Validate(importers)
+							 ? Validate(importers, requireDomainValidation)
 							 : RunAndSave(importers, Array.IndexOf(args, PullArg) >= 0, ArgValue(args, SpreadsheetIdArg));
 
 			if (reportPath != null)
@@ -153,115 +156,38 @@ namespace GameLovers.SpreadsheetImporter.Editor
 		}
 
 		/// <summary>
-		/// Runs the given importers in order, optionally pulling each upstream first, and returns one result per
-		/// importer. Logs each failure as <c>path:line: message</c> and never throws; it does not save assets.
+		/// Runs the selected importers, optionally pulling their upstream sources first. Built-in asset
+		/// importers validate the selection together before saving their assets and JSON payloads.
 		/// </summary>
+		/// <param name="importers">The selected importers in report order.</param>
+		/// <param name="pull">Whether to pull the upstream sources before importing.</param>
+		/// <param name="spreadsheetIdOverride">An optional replacement Google Sheets spreadsheet ID.</param>
+		/// <returns>One result per importer, including any import or rollback error.</returns>
 		public static ImportReport Run(IReadOnlyList<ISpreadsheetImporter> importers, bool pull, string spreadsheetIdOverride)
 		{
-			var report = new ImportReport();
-			var context = new ImportContext();
-
-			_activeRunDepth++;
-
-			try
-			{
-				using var cache = pull ? new PullCache() : null;
-
-				for (var i = 0; i < importers.Count; i++)
-				{
-					var importer = importers[i];
-					var result = new ImportResult
-					{
-						Importer = importer.GetType().Name,
-						CsvPath = importer.CsvPath,
-						Source = importer.Source
-					};
-
-					ShowProgress($"Importing {result.Importer}", (float)i / importers.Count);
-
-					try
-					{
-						if (pull && !string.IsNullOrWhiteSpace(importer.Source))
-						{
-							Pull(importer, spreadsheetIdOverride, cache);
-							result.Pulled = true;
-						}
-
-						result.Rows = Import(importer, context);
-						Debug.Log($"Imported {result.Rows} rows from {importer.CsvPath} with {result.Importer}");
-					}
-					catch (Exception e)
-					{
-						result.Error = e.Message;
-						report.Failed++;
-						Debug.LogFormat(LogType.Error, LogOption.NoStacktrace, null, "{0}", e.Message);
-					}
-
-					report.Results.Add(result);
-				}
-			}
-			finally
-			{
-				_activeRunDepth--;
-				ClearProgress();
-			}
-
-			return report;
+			return Run(importers, pull, spreadsheetIdOverride, validateOnly: false, requireDomainValidation: false);
 		}
 
 		/// <summary>
-		/// Dry-run validates the given importers in order without modifying any project assets or JSON payloads,
-		/// propagating parsed in-memory assets through a shared <see cref="ImportContext"/> for cross-sheet checks.
+		/// Dry-run validates the given importers without modifying any project assets or JSON payloads,
+		/// reporting CSV format checks as partial for importers without in-memory validation.
 		/// </summary>
+		/// <param name="importers">The selected importers in report order.</param>
+		/// <returns>One result per importer, including any validation error.</returns>
 		public static ImportReport Validate(IReadOnlyList<ISpreadsheetImporter> importers)
 		{
-			var report = new ImportReport();
-			var context = new ImportContext();
-			var temporaryAssets = new List<ScriptableObject>();
+			return Validate(importers, false);
+		}
 
-			_activeRunDepth++;
-
-			try
-			{
-				for (var i = 0; i < importers.Count; i++)
-				{
-					var importer = importers[i];
-					var result = new ImportResult
-					{
-						Importer = importer.GetType().Name,
-						CsvPath = importer.CsvPath,
-						Source = importer.Source
-					};
-
-					ShowProgress($"Validating {result.Importer}", (float)i / importers.Count);
-
-					try
-					{
-						result.Rows = ValidateImporter(importer, context, temporaryAssets);
-						Debug.Log($"Validated {result.Rows} rows from {importer.CsvPath} with {result.Importer}");
-					}
-					catch (Exception e)
-					{
-						result.Error = e.Message;
-						report.Failed++;
-						Debug.LogFormat(LogType.Error, LogOption.NoStacktrace, null, "{0}", e.Message);
-					}
-
-					report.Results.Add(result);
-				}
-			}
-			finally
-			{
-				for (var i = 0; i < temporaryAssets.Count; i++)
-				{
-					UnityEngine.Object.DestroyImmediate(temporaryAssets[i]);
-				}
-
-				_activeRunDepth--;
-				ClearProgress();
-			}
-
-			return report;
+		/// <summary>
+		/// Runs dry-run validation and optionally fails importers that only support CSV format checks.
+		/// </summary>
+		/// <param name="importers">The selected importers in report order.</param>
+		/// <param name="requireDomainValidation">Whether to reject CSV-only validation.</param>
+		/// <returns>One result per importer, including any validation error.</returns>
+		public static ImportReport Validate(IReadOnlyList<ISpreadsheetImporter> importers, bool requireDomainValidation)
+		{
+			return Run(importers, pull: false, spreadsheetIdOverride: null, validateOnly: true, requireDomainValidation);
 		}
 
 		/// <summary>
@@ -270,13 +196,15 @@ namespace GameLovers.SpreadsheetImporter.Editor
 		/// </summary>
 		public static ImportDiff PreviewDiff(ISpreadsheetImporter importer, ImportContext context = null)
 		{
-			if (importer is not IContextAwareImporter contextAware || importer is not IScriptableObjectImporter assetImporter)
+			if (importer is not IContextAwareImporter contextAware)
 			{
 				throw new InvalidOperationException($"{importer.GetType().Name} does not support ScriptableObject diff preview");
 			}
 
-			var activeContext = context ?? new ImportContext();
-			var existing = FindAsset(assetImporter.ScriptableObjectType) as ScriptableObject;
+			var assetType = contextAware.ScriptableObjectType;
+			var validations = new List<Action>();
+			var activeContext = new ImportContext(new HashSet<Type> { assetType }, context) { DeferredValidation = validations };
+			var existing = FindAsset(assetType) as ScriptableObject;
 			var beforeJson = existing == null ? string.Empty : JsonUtility.ToJson(existing, true);
 			var path = importer.CsvPath;
 			var lines = new List<int>();
@@ -286,6 +214,8 @@ namespace GameLovers.SpreadsheetImporter.Editor
 			try
 			{
 				candidate = InvokeWithLineMapping(path, lines, () => contextAware.ImportToMemory(rows, activeContext));
+				activeContext.DeferredValidation = null;
+				CheckValidations(path, lines, validations);
 
 				var afterJson = JsonUtility.ToJson(candidate, true);
 				var isNew = existing == null;
@@ -402,7 +332,15 @@ namespace GameLovers.SpreadsheetImporter.Editor
 		/// </summary>
 		public static int Import(ISpreadsheetImporter importer)
 		{
-			return Import(importer, null);
+			var path = importer.CsvPath;
+			var lines = new List<int>();
+			var rows = ReadCsvRows(path, lines);
+
+			return InvokeWithLineMapping(path, lines, () =>
+			{
+				importer.Import(rows);
+				return rows.Count;
+			});
 		}
 
 		/// <summary>
@@ -582,46 +520,275 @@ namespace GameLovers.SpreadsheetImporter.Editor
 			}
 		}
 
-		private static int Import(ISpreadsheetImporter importer, ImportContext context)
+		private sealed class StagedImport
 		{
-			var path = importer.CsvPath;
-			var lines = new List<int>();
-			var rows = ReadCsvRows(path, lines);
+			public readonly ImportResult Result;
+			public readonly List<int> Lines = new List<int>();
+			public readonly List<Action> Validate = new List<Action>();
+			public PreparedSpreadsheetAsset Prepared;
+			public ScriptableObject Temporary;
 
-			InvokeWithLineMapping(path, lines, () =>
+			public StagedImport(ImportResult result)
 			{
-				if (importer is IContextAwareImporter contextAware)
+				Result = result;
+			}
+		}
+
+		private static ImportReport Run(IReadOnlyList<ISpreadsheetImporter> importers, bool pull, string spreadsheetIdOverride,
+										bool validateOnly, bool requireDomainValidation)
+		{
+			var report = new ImportReport();
+			var selectedTypes = new HashSet<Type>();
+			var duplicates = new HashSet<Type>();
+			var staged = new List<StagedImport>();
+			var managedFailed = false;
+
+			foreach (var importer in importers)
+			{
+				if (importer is IContextAwareImporter managed && !selectedTypes.Add(managed.ScriptableObjectType))
 				{
-					contextAware.ImportWithContext(rows, context);
+					duplicates.Add(managed.ScriptableObjectType);
+				}
+			}
+
+			var context = new ImportContext(selectedTypes);
+			_activeRunDepth++;
+
+			try
+			{
+				using var cache = pull ? new PullCache() : null;
+
+				for (var i = 0; i < importers.Count; i++)
+				{
+					var importer = importers[i];
+					var managed = importer as IContextAwareImporter;
+					var result = new ImportResult
+					{
+						Importer = importer?.GetType().Name ?? "(missing importer)",
+						ValidationIsPartial = validateOnly && managed == null
+					};
+
+					report.Results.Add(result);
+					ShowProgress($"{(validateOnly ? "Validating" : "Importing")} {result.Importer}", (float)i / importers.Count);
+
+					try
+					{
+						if (importer == null)
+						{
+							throw new ArgumentNullException(nameof(importer));
+						}
+
+						result.CsvPath = importer.CsvPath;
+						result.Source = importer.Source;
+
+						if (requireDomainValidation && result.ValidationIsPartial)
+						{
+							throw new InvalidOperationException(
+								$"{result.CsvPath}:1: {result.Importer} supports CSV format checks only. " +
+								"Use a spreadsheet importer base class with in-memory validation to run strict validation.");
+						}
+
+						if (managed != null && duplicates.Contains(managed.ScriptableObjectType))
+						{
+							throw new InvalidOperationException($"{result.CsvPath}:1: More than one selected importer writes " +
+								$"'{managed.ScriptableObjectType.Name}'. Select one importer per asset type.");
+						}
+
+						if (pull && !string.IsNullOrWhiteSpace(importer.Source))
+						{
+							Pull(importer, spreadsheetIdOverride, cache);
+							result.Pulled = true;
+						}
+
+						var current = new StagedImport(result);
+						var rows = ReadCsvRows(result.CsvPath, current.Lines);
+
+						if (managed != null)
+						{
+							staged.Add(current);
+							StageImport(current, managed, rows, context, validateOnly);
+						}
+						else if (!validateOnly)
+						{
+							InvokeWithLineMapping(result.CsvPath, current.Lines, () =>
+							{
+								importer.Import(rows);
+								return 0;
+							});
+						}
+
+						result.Rows = rows.Count;
+					}
+					catch (Exception error)
+					{
+						RecordFailure(result, error.Message);
+						managedFailed |= managed != null;
+					}
+				}
+
+				foreach (var item in staged)
+				{
+					if (!string.IsNullOrEmpty(item.Result.Error))
+					{
+						continue;
+					}
+
+					try
+					{
+						CheckValidations(item.Result.CsvPath, item.Lines, item.Validate);
+					}
+					catch (Exception error)
+					{
+						RecordFailure(item.Result, error.Message);
+						managedFailed = true;
+					}
+				}
+
+				if (!validateOnly)
+				{
+					managedFailed = managedFailed || !TryCommitImports(staged, RecordFailure);
+
+					if (managedFailed)
+					{
+						foreach (var item in staged)
+						{
+							RollBack(item);
+
+							if (string.IsNullOrEmpty(item.Result.Error))
+							{
+								RecordFailure(item.Result, $"{item.Result.CsvPath}: asset import rolled back because another " +
+									"step in the selected asset batch failed.");
+							}
+						}
+					}
+				}
+
+				foreach (var result in report.Results)
+				{
+					if (string.IsNullOrEmpty(result.Error))
+					{
+						var action = !validateOnly ? "Imported" : result.ValidationIsPartial ? "Parsed (CSV format only)" : "Validated";
+						Debug.Log($"{action} {result.Rows} rows from {result.CsvPath} with {result.Importer}");
+					}
+				}
+
+				return report;
+			}
+			finally
+			{
+				foreach (var item in staged)
+				{
+					if (item.Temporary != null)
+					{
+						UnityEngine.Object.DestroyImmediate(item.Temporary);
+					}
+
+					RollBack(item);
+					item.Prepared?.Dispose();
+				}
+
+				_activeRunDepth--;
+				ClearProgress();
+			}
+
+			void RecordFailure(ImportResult result, string message)
+			{
+				if (string.IsNullOrEmpty(result.Error))
+				{
+					report.Failed++;
+					result.Error = message;
 				}
 				else
 				{
-					importer.Import(rows);
+					result.Error += "\n" + message;
+				}
+
+				result.Rows = 0;
+				Debug.LogFormat(LogType.Error, LogOption.NoStacktrace, null, "{0}", message);
+			}
+
+			void RollBack(StagedImport item)
+			{
+				try
+				{
+					item.Prepared?.RollBack();
+				}
+				catch (Exception error)
+				{
+					RecordFailure(item.Result, $"{item.Result.CsvPath}: rollback failed. {error.Message}");
+				}
+			}
+		}
+
+		private static void StageImport(StagedImport item, IContextAwareImporter importer,
+										 List<Dictionary<string, string>> rows, ImportContext context, bool validateOnly)
+		{
+			context.DeferredValidation = item.Validate;
+
+			try
+			{
+				if (validateOnly)
+				{
+					item.Temporary = InvokeWithLineMapping(item.Result.CsvPath, item.Lines, () => importer.ImportToMemory(rows, context));
+				}
+				else
+				{
+					item.Prepared = InvokeWithLineMapping(item.Result.CsvPath, item.Lines, () => importer.PrepareImport(rows, context));
+				}
+			}
+			finally
+			{
+				context.DeferredValidation = null;
+			}
+		}
+
+		private static void CheckValidations(string path, List<int> lines, List<Action> validations)
+		{
+			InvokeWithLineMapping(path, lines, () =>
+			{
+				foreach (var validation in validations)
+				{
+					validation();
 				}
 
 				return 0;
 			});
-
-			return rows.Count;
 		}
 
-		private static int ValidateImporter(ISpreadsheetImporter importer, ImportContext context, List<ScriptableObject> temporaryAssets)
+		private static bool TryCommitImports(List<StagedImport> staged, Action<ImportResult, string> recordFailure)
 		{
-			var path = importer.CsvPath;
-			var lines = new List<int>();
-			var rows = ReadCsvRows(path, lines);
-
-			if (importer is IContextAwareImporter contextAware)
+			if (!ApplyStage(asset => asset.CreateDestination()) ||
+				!ApplyStage(asset => asset.StageOutputs()) ||
+				!ApplyStage(asset => asset.SaveAsset()) ||
+				!ApplyStage(asset => asset.PublishJson()))
 			{
-				var candidate = InvokeWithLineMapping(path, lines, () => contextAware.ImportToMemory(rows, context));
-
-				if (candidate != null)
-				{
-					temporaryAssets.Add(candidate);
-				}
+				return false;
 			}
 
-			return rows.Count;
+			foreach (var item in staged)
+			{
+				item.Prepared.Complete();
+			}
+
+			return true;
+
+			bool ApplyStage(Action<PreparedSpreadsheetAsset> stage)
+			{
+				foreach (var item in staged)
+				{
+					try
+					{
+						stage(item.Prepared);
+					}
+					catch (Exception error)
+					{
+						recordFailure(item.Result, $"{item.Result.CsvPath}: {error.Message}");
+						return false;
+					}
+				}
+
+				return true;
+			}
 		}
 
 		private static List<Dictionary<string, string>> ReadCsvRows(string path, List<int> lines)

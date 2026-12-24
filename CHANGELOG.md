@@ -4,6 +4,15 @@ All notable changes to this package will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [1.2.0] - 2026-12-24
+
+**New**:
+- Added strict dry-run validation for CI. CSV-only checks are identified in the Editor and in the JSON report.
+
+**Fixed**:
+- Validate cross-sheet references against the current selection regardless of importer order.
+- Restore the selected imports' previous assets and JSON payloads when an output write fails.
+
 ## [1.1.0] - 2026-11-30
 
 **New**:

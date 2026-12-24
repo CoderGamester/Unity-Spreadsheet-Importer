@@ -1,6 +1,6 @@
 # Spreadsheet Import
 
-> **Unity compatibility:** Minimum Unity version `6000.0`; reference streams are `6000.0.x`, `6000.3.x`, and `6000.5.x`. The package is pipeline-neutral. See the [package compatibility matrix](../../README.md#unity-compatibility).
+> **Unity compatibility:** The package is pipeline-neutral. See the [package compatibility matrix](../../README.md#unity-compatibility).
 
 One **Editor-only** importer per source. Each reads a CSV file in `Data/` and writes a ScriptableObject asset next to it.
 

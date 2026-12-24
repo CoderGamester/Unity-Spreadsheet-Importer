@@ -554,6 +554,11 @@ namespace GameLovers.SpreadsheetImporter.Editor
 				return new HelpBox($"{stamp}  {result.Error}", HelpBoxMessageType.Error);
 			}
 
+			if (validatedOnly && result.ValidationIsPartial)
+			{
+				return new HelpBox($"Parsed {result.Rows} rows at {stamp}. CSV format checked only.", HelpBoxMessageType.Warning);
+			}
+
 			var verb = validatedOnly
 						   ? "Validated"
 						   : result.Pulled

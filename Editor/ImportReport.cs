@@ -35,6 +35,9 @@ namespace GameLovers.SpreadsheetImporter.Editor
 		/// <summary>True when the CSV file was rewritten from the source before the import.</summary>
 		public bool Pulled;
 
+		/// <summary>True when dry-run validation can check the CSV format only.</summary>
+		public bool ValidationIsPartial;
+
 		/// <summary>Number of data rows imported; zero when the importer failed.</summary>
 		public int Rows;
 
