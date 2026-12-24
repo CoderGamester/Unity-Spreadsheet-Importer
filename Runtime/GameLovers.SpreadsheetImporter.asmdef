@@ -1,7 +1,7 @@
 {
     "name": "GameLovers.SpreadsheetImporter",
     "rootNamespace": "",
-    "references": [],
+    "references": ["GameLovers.GameData"],
     "includePlatforms": [],
     "excludePlatforms": [],
     "allowUnsafeCode": false,
