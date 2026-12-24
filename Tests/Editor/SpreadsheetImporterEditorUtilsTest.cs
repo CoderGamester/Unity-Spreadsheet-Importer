@@ -5,6 +5,7 @@ using GameLovers.GameData;
 using Newtonsoft.Json.Linq;
 using NSubstitute;
 using NUnit.Framework;
+using UnityEditor;
 using UnityEngine;
 using UnityEngine.TestTools;
 
@@ -12,6 +13,7 @@ namespace GameLovers.SpreadsheetImporter.Editor.Tests
 {
 	public class SpreadsheetImporterEditorUtilsTest
 	{
+		[Serializable]
 		public struct MockHeroLevel
 		{
 			[GameLovers.GameData.Range(1, 100)]
@@ -19,6 +21,7 @@ namespace GameLovers.SpreadsheetImporter.Editor.Tests
 			public float Multiplier;
 		}
 
+		[Serializable]
 		public struct MockHeroRow
 		{
 			[Required]
@@ -70,7 +73,36 @@ namespace GameLovers.SpreadsheetImporter.Editor.Tests
 		{
 		}
 
+		[Serializable]
+		public struct SavedLootRow
+		{
+			public int Id;
+			[ForeignKey(typeof(SavedHeroConfigs), nameof(MockHeroRow.Id))]
+			public string OwnerHeroId;
+		}
+
+		public abstract class SavedHeroImporter : ConfigsImporter<MockHeroRow, SavedHeroConfigs>
+		{
+			public Action<SavedHeroConfigs> AfterParse;
+			public Action<SavedHeroConfigs> AfterImport;
+
+			protected override object GetRowKey(MockHeroRow config) => config.Id;
+
+			protected override void OnImport(SavedHeroConfigs configs, List<Dictionary<string, string>> rows)
+			{
+				base.OnImport(configs, rows);
+				AfterParse?.Invoke(configs);
+			}
+
+			protected override void OnImportComplete(SavedHeroConfigs configs) => AfterImport?.Invoke(configs);
+		}
+
+		public abstract class SavedLootImporter : ConfigsImporter<SavedLootRow, SavedLootConfigs>
+		{
+		}
+
 		private const string Sheet = "https://docs.google.com/spreadsheets/d/SHEET_id-1";
+		private const string HeroCsvHeader = "Id,Power,Levels.Level,Levels.Multiplier\n";
 
 		private ISpreadsheetImporter _importer;
 		private ISpreadsheetImporter _otherImporter;
@@ -112,8 +144,7 @@ namespace GameLovers.SpreadsheetImporter.Editor.Tests
 
 		[Test]
 		// ADMIT: SpreadsheetImporterEditorUtils.Run reports how many data rows each importer imported.
-		// RCR: SpreadsheetImporterEditorUtils.cs Run — change `result.Rows = Import(importer, context);` to
-		// `Import(importer, context);` → RED (Rows is 0). 2026-11-26
+		// RCR: SpreadsheetImporterEditorUtils.cs Run — change `result.Rows = rows.Count;` to 0 → RED (Rows is 0). 2026-12-23
 		public void Run_SuccessfulImport_ReportsTheRowCountWithoutError()
 		{
 			var report = SpreadsheetImporterEditorUtils.Run(new[] { _importer }, false, null);
@@ -121,6 +152,38 @@ namespace GameLovers.SpreadsheetImporter.Editor.Tests
 			Assert.AreEqual(0, report.Failed);
 			Assert.AreEqual(2, report.Results[0].Rows);
 			Assert.IsTrue(string.IsNullOrEmpty(report.Results[0].Error));
+		}
+
+		[Test]
+		// ADMIT: SpreadsheetImporterEditorUtils.Validate marks direct importers' CSV-only checks as partial.
+		// RCR: SpreadsheetImporterEditorUtils.cs Run — force ValidationIsPartial to false → RED. 2026-12-23
+		public void Validate_CustomImporter_ReportsCsvOnlyWithoutRunningImport()
+		{
+			var report = SpreadsheetImporterEditorUtils.Validate(new[] { _importer });
+
+			Assert.AreEqual(0, report.Failed);
+			Assert.AreEqual(2, report.Results[0].Rows);
+			Assert.IsTrue(report.Results[0].ValidationIsPartial);
+			StringAssert.Contains("\"ValidationIsPartial\":true", JsonUtility.ToJson(report));
+			_importer.DidNotReceive().Import(Arg.Any<List<Dictionary<string, string>>>());
+		}
+
+		[Test]
+		// ADMIT: SpreadsheetImporterEditorUtils.Validate rejects CSV-only results when full validation is required.
+		// RCR: SpreadsheetImporterEditorUtils.cs Run — require a context-aware importer to enter the error branch
+		// instead → RED (Failed is 0 for the CSV-only importer). 2026-12-23
+		public void Validate_StrictMode_ReportsCustomImporterAsFailureWithoutRunningImport()
+		{
+			LogAssert.Expect(LogType.Error,
+				$"{_csvPath}:1: {_importer.GetType().Name} supports CSV format checks only. " +
+				"Use a spreadsheet importer base class with in-memory validation to run strict validation.");
+
+			var report = SpreadsheetImporterEditorUtils.Validate(new[] { _importer }, requireDomainValidation: true);
+
+			Assert.AreEqual(1, report.Failed);
+			Assert.IsTrue(report.Results[0].ValidationIsPartial);
+			StringAssert.StartsWith($"{_csvPath}:1:", report.Results[0].Error);
+			_importer.DidNotReceive().Import(Arg.Any<List<Dictionary<string, string>>>());
 		}
 
 		[Test]
@@ -459,6 +522,300 @@ namespace GameLovers.SpreadsheetImporter.Editor.Tests
 		}
 
 		[Test]
+		// ADMIT: SpreadsheetImporterEditorUtils.PreviewDiff must not replace the caller's asset with a destroyed preview.
+		// RCR: SpreadsheetImporterEditorUtils.cs PreviewDiff — use the caller context directly → RED (no registered asset). 2026-12-23
+		public void PreviewDiff_WithSharedContext_PreservesRegisteredAsset()
+		{
+			var path = Path.Combine(Path.GetTempPath(), $"PreviewContext-{Guid.NewGuid():N}.csv");
+			File.WriteAllText(path, HeroCsvHeader + "NEW,100,1,1.0\n");
+			var context = new ImportContext();
+			var existing = ScriptableObject.CreateInstance<MockHeroConfigs>();
+
+			try
+			{
+				existing.Configs = new List<MockHeroRow> { new MockHeroRow { Id = "ORIGINAL" } };
+				context.RegisterAsset(typeof(MockHeroConfigs), existing);
+				var importer = Substitute.ForPartsOf<MockHeroImporterBase>();
+				importer.CsvPath.Returns(path);
+
+				var diff = SpreadsheetImporterEditorUtils.PreviewDiff(importer, context);
+
+				Assert.AreEqual(1, diff.Rows);
+				Assert.AreSame(existing, context.FindAsset<MockHeroConfigs>());
+				Assert.IsTrue(context.ContainsKey<MockHeroConfigs>("ORIGINAL"));
+			}
+			finally
+			{
+				File.Delete(path);
+				UnityEngine.Object.DestroyImmediate(existing);
+			}
+		}
+
+		[TestCase(false, false)]
+		[TestCase(false, true)]
+		[TestCase(true, false)]
+		[TestCase(true, true)]
+		// ADMIT: SpreadsheetImporterEditorUtils.Validate must resolve keys in selected CSV data regardless of order.
+		// RCR: SpreadsheetImporterEditorUtils.cs StageImport — run validation immediately → RED (NEW rejected in reverse order). 2026-12-23
+		public void Validate_SelectedForeignKey_UsesFreshRowsInEitherOrder(bool removeKey, bool dependentFirst)
+		{
+			WithAssetFolder(folder =>
+			{
+				var heroes = CreateHeroImporter(folder, "NEW");
+				var loot = CreateLootImporter(folder, removeKey ? "OLD" : "NEW");
+				var assetPath = $"{folder}/SavedHeroConfigs.asset";
+				if (removeKey)
+				{
+					CreateSavedHeroes(assetPath, "OLD");
+				}
+
+				var importers = InImportOrder(heroes, loot, dependentFirst);
+				var report = ImportWithoutLogAssertions(() => SpreadsheetImporterEditorUtils.Validate(importers));
+				var lootResult = report.Results[dependentFirst ? 0 : 1];
+
+				Assert.AreEqual(removeKey ? 1 : 0, report.Failed, lootResult.Error);
+				if (removeKey)
+				{
+					StringAssert.Contains($"{loot.CsvPath}:2: Field 'OwnerHeroId': foreign key 'OLD'", lootResult.Error);
+					Assert.AreEqual("OLD", ReloadAsset<SavedHeroConfigs>(assetPath).Configs[0].Id);
+				}
+				else
+				{
+					Assert.AreEqual(1, lootResult.Rows);
+					Assert.IsFalse(File.Exists(assetPath));
+				}
+				Assert.IsFalse(File.Exists($"{folder}/SavedLootConfigs.asset"));
+			});
+		}
+
+		[Test]
+		// ADMIT: ImportContext.FindAsset must still use persisted assets for types outside the selected import.
+		// RCR: ImportContext.cs FindAsset — invert selected-type check → RED (saved key is rejected). 2026-12-23
+		public void Validate_UnselectedForeignKey_ReadsPersistedRows()
+		{
+			WithAssetFolder(folder =>
+			{
+				CreateSavedHeroes($"{folder}/SavedHeroConfigs.asset", "SAVED");
+				var loot = CreateLootImporter(folder, "SAVED");
+
+				var report = SpreadsheetImporterEditorUtils.Validate(new ISpreadsheetImporter[] { loot });
+
+				Assert.AreEqual(0, report.Failed);
+				Assert.AreEqual(1, report.Results[0].Rows);
+				Assert.IsFalse(File.Exists($"{folder}/SavedLootConfigs.asset"));
+			});
+		}
+
+		[Test]
+		// ADMIT: SpreadsheetImporterEditorUtils.Validate must reject references to malformed selected targets.
+		// RCR: ImportContext.cs FindAsset — invert selected-type check → RED (only one error because the stale key passes). 2026-12-23
+		public void Validate_SelectedMalformedTarget_RejectsItsOldPersistedKey()
+		{
+			WithAssetFolder(folder =>
+			{
+				var heroes = CreateHeroImporter(folder, "FRESH");
+				File.WriteAllText(heroes.CsvPath, HeroCsvHeader + "FRESH,invalid,1,1.0\n");
+				var loot = CreateLootImporter(folder, "SAVED");
+				CreateSavedHeroes($"{folder}/SavedHeroConfigs.asset", "SAVED");
+
+				var report = ImportWithoutLogAssertions(() =>
+					SpreadsheetImporterEditorUtils.Validate(new ISpreadsheetImporter[] { loot, heroes }));
+
+				Assert.AreEqual(2, report.Failed);
+				StringAssert.Contains($"{loot.CsvPath}:2: Field 'OwnerHeroId': foreign key 'SAVED'", report.Results[0].Error);
+				StringAssert.Contains($"{heroes.CsvPath}:2: Column 'Power'", report.Results[1].Error);
+			});
+		}
+
+		[TestCase(false)]
+		[TestCase(true)]
+		// ADMIT: SpreadsheetImporterEditorUtils.Run must save matching target and dependent rows in either order.
+		// RCR: SpreadsheetImporterEditorUtils.cs StageImport — run validation immediately → RED (managed batch fails in reverse order). 2026-12-23
+		public void Run_SelectedForeignKey_ImportsFreshRowsInEitherOrder(bool dependentFirst)
+		{
+			WithAssetFolder(folder =>
+			{
+				var heroes = CreateHeroImporter(folder, "NEW");
+				var loot = CreateLootImporter(folder, "NEW");
+				var heroPath = $"{folder}/SavedHeroConfigs.asset";
+				CreateSavedHeroes(heroPath, "OLD");
+				var guid = AssetDatabase.AssetPathToGUID(heroPath);
+
+				var report = ImportWithoutLogAssertions(() =>
+					SpreadsheetImporterEditorUtils.Run(InImportOrder(heroes, loot, dependentFirst), false, null));
+
+				Assert.AreEqual(0, report.Failed, report.Results[dependentFirst ? 0 : 1].Error);
+				Assert.AreEqual(1, report.Results[0].Rows);
+				Assert.AreEqual(1, report.Results[1].Rows);
+				SaveOwnedAsset(heroPath);
+				SaveOwnedAsset($"{folder}/SavedLootConfigs.asset");
+				Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(heroPath));
+				Assert.AreEqual("NEW", ReloadAsset<SavedHeroConfigs>(heroPath).Configs[0].Id);
+				Assert.AreEqual("NEW", ReloadAsset<SavedLootConfigs>($"{folder}/SavedLootConfigs.asset").Configs[0].OwnerHeroId);
+			});
+		}
+
+		[TestCase(false)]
+		[TestCase(true)]
+		// ADMIT: ScriptableObjectImporter.Import must undo asset changes when a JSON destination cannot be written.
+		// RCR: SpreadsheetImporterEditorUtils.cs Run — omit the prepared asset rollback → RED (new file remains or OLD is overwritten). 2026-12-23
+		public void Run_JsonDestinationIsDirectory_RollsBackAsset(bool existing)
+		{
+			WithAssetFolder(folder =>
+			{
+				var heroes = CreateHeroImporter(folder, "NEW");
+				heroes.WriteJsonPayload.Returns(true);
+				var assetPath = $"{folder}/SavedHeroConfigs.asset";
+				var jsonPath = Path.ChangeExtension(assetPath, ".json");
+				if (existing)
+				{
+					CreateSavedHeroes(assetPath, "OLD");
+				}
+				var guid = AssetDatabase.AssetPathToGUID(assetPath);
+				Directory.CreateDirectory(jsonPath);
+				var marker = $"{jsonPath}/unrelated.txt";
+				File.WriteAllText(marker, "keep me");
+
+				var report = ImportWithoutLogAssertions(() =>
+					SpreadsheetImporterEditorUtils.Run(new ISpreadsheetImporter[] { heroes }, false, null));
+
+				Assert.AreEqual(1, report.Failed);
+				StringAssert.Contains("SavedHeroConfigs.json", report.Results[0].Error);
+				Assert.AreEqual("keep me", File.ReadAllText(marker));
+				SaveOwnedAsset(assetPath);
+				if (existing)
+				{
+					Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(assetPath));
+					Assert.AreEqual("OLD", ReloadAsset<SavedHeroConfigs>(assetPath).Configs[0].Id);
+				}
+				else
+				{
+					Assert.IsFalse(File.Exists(assetPath));
+					Assert.IsFalse(File.Exists(assetPath + ".meta"));
+				}
+			});
+		}
+
+		[Test]
+		// ADMIT: PreparedSpreadsheetAsset must restore a JSON file already replaced before another sheet fails.
+		// RCR: PreparedSpreadsheetAsset.cs RollBack — skip restoring published JSON → RED (payload still contains NEW). 2026-12-23
+		public void Run_LaterJsonWriteFails_RestoresEarlierAssetAndJson()
+		{
+			WithAssetFolder(folder =>
+			{
+				var heroes = CreateHeroImporter(folder, "NEW");
+				var loot = CreateLootImporter(folder, "NEW");
+				heroes.WriteJsonPayload.Returns(true);
+				loot.WriteJsonPayload.Returns(true);
+				var heroPath = $"{folder}/SavedHeroConfigs.asset";
+				var jsonPath = Path.ChangeExtension(heroPath, ".json");
+				var previousJson = JsonUtility.ToJson(CreateSavedHeroes(heroPath, "OLD"));
+				var heroGuid = AssetDatabase.AssetPathToGUID(heroPath);
+				File.WriteAllText(jsonPath, previousJson);
+				AssetDatabase.ImportAsset(jsonPath);
+				var jsonGuid = AssetDatabase.AssetPathToGUID(jsonPath);
+				Assert.IsNotEmpty(jsonGuid);
+				Directory.CreateDirectory($"{folder}/SavedLootConfigs.json");
+
+				var report = ImportWithoutLogAssertions(() =>
+					SpreadsheetImporterEditorUtils.Run(new ISpreadsheetImporter[] { heroes, loot }, false, null));
+
+				Assert.AreEqual(2, report.Failed);
+				StringAssert.Contains("SavedLootConfigs.json", report.Results[1].Error);
+				Assert.AreEqual(previousJson, File.ReadAllText(jsonPath));
+				Assert.AreEqual(jsonGuid, AssetDatabase.AssetPathToGUID(jsonPath));
+				Assert.AreEqual(heroGuid, AssetDatabase.AssetPathToGUID(heroPath));
+				Assert.AreEqual("OLD", ReloadAsset<SavedHeroConfigs>(heroPath).Configs[0].Id);
+				Assert.IsFalse(File.Exists($"{folder}/SavedLootConfigs.asset"));
+			});
+		}
+
+		[Test]
+		// ADMIT: ConfigsImporter.ParseRows validates CSV rows without treating values appended by overrides as input rows.
+		// RCR: ConfigsImporter.cs ParseRows — validate the list passed to the override → RED (CSV row index out of range). 2026-12-23
+		public void Run_ImportHookAddsComputedRow_PreservesHookOutput()
+		{
+			WithAssetFolder(folder =>
+			{
+				var heroes = CreateHeroImporter(folder, "NEW");
+				heroes.AfterParse = configs => configs.Configs.Add(new MockHeroRow { Id = "COMPUTED", Power = 0 });
+
+				var report = ImportWithoutLogAssertions(() => SpreadsheetImporterEditorUtils.Run(new[] { heroes }, false, null));
+
+				Assert.AreEqual(0, report.Failed, report.Results[0].Error);
+				var configs = ReloadAsset<SavedHeroConfigs>($"{folder}/SavedHeroConfigs.asset").Configs;
+				Assert.AreEqual(2, configs.Count);
+				Assert.AreEqual("COMPUTED", configs[1].Id);
+			});
+		}
+
+		[Test]
+		// ADMIT: ScriptableObjectImporter evaluates the opt-in after the completion hook can change it.
+		// RCR: ConfigsImporter.cs PrepareImport — evaluate WriteJsonPayload before completion → RED (payload file missing). 2026-12-23
+		public void Run_CompletionHookEnablesJson_WritesPayload()
+		{
+			WithAssetFolder(folder =>
+			{
+				var heroes = CreateHeroImporter(folder, "NEW");
+				var requested = false;
+				heroes.WriteJsonPayload.Returns(_ => requested);
+				heroes.AfterImport = _ => requested = true;
+
+				var report = SpreadsheetImporterEditorUtils.Run(new[] { heroes }, false, null);
+
+				Assert.AreEqual(0, report.Failed);
+				StringAssert.Contains("NEW", File.ReadAllText($"{folder}/SavedHeroConfigs.json"));
+			});
+		}
+
+		[Test]
+		// ADMIT: SpreadsheetImporterEditorUtils.Run reports a throwing source getter and finishes unrelated imports.
+		// RCR: SpreadsheetImporterEditorUtils.cs Run — read the source outside the guarded block → RED (source exception escapes). 2026-12-23
+		public void Run_CustomSourceGetterThrows_ReportsFailureAndFinishesManagedImport()
+		{
+			WithAssetFolder(folder =>
+			{
+				var heroes = CreateHeroImporter(folder, "NEW");
+				_otherImporter.Source.Returns(_ => throw new InvalidOperationException("test source failure"));
+
+				var report = ImportWithoutLogAssertions(() =>
+					SpreadsheetImporterEditorUtils.Run(new ISpreadsheetImporter[] { heroes, _otherImporter }, true, null));
+
+				Assert.AreEqual(1, report.Failed);
+				Assert.IsEmpty(report.Results[0].Error ?? string.Empty);
+				StringAssert.Contains("test source failure", report.Results[1].Error);
+				Assert.AreEqual("NEW", ReloadAsset<SavedHeroConfigs>($"{folder}/SavedHeroConfigs.asset").Configs[0].Id);
+			});
+		}
+
+		[Test]
+		// ADMIT: ScriptableObjectImporter.Import must leave the saved asset and payload intact when completion fails.
+		// RCR: ConfigsImporter.cs Import — omit prepared rollback → RED (saved asset contains NEW). 2026-12-23
+		public void Import_CompletionHookThrows_PreservesSavedAssetAndJson()
+		{
+			WithAssetFolder(folder =>
+			{
+				var heroes = CreateHeroImporter(folder, "NEW");
+				heroes.WriteJsonPayload.Returns(true);
+				var assetPath = $"{folder}/SavedHeroConfigs.asset";
+				var jsonPath = Path.ChangeExtension(assetPath, ".json");
+				var oldAsset = CreateSavedHeroes(assetPath, "OLD");
+				var previousJson = JsonUtility.ToJson(oldAsset);
+				File.WriteAllText(jsonPath, previousJson);
+				var guid = AssetDatabase.AssetPathToGUID(assetPath);
+				heroes.AfterImport = _ => throw new InvalidOperationException("test completion failure");
+
+				var ex = Assert.Catch<Exception>(() => heroes.Import(CsvParser.ConvertCsv(File.ReadAllText(heroes.CsvPath))));
+
+				StringAssert.Contains("test completion failure", ex.Message);
+				SaveOwnedAsset(assetPath);
+				Assert.AreEqual(previousJson, File.ReadAllText(jsonPath));
+				Assert.AreEqual(guid, AssetDatabase.AssetPathToGUID(assetPath));
+				Assert.AreEqual("OLD", ReloadAsset<SavedHeroConfigs>(assetPath).Configs[0].Id);
+			});
+		}
+
+		[Test]
 		// ADMIT: SpreadsheetCsvPostprocessor.MatchAutoImportImporters suppresses auto-import in batchmode, during
 		// active Pull/Run scopes, and when disabled, and matches only importer CSV paths otherwise.
 		// RCR: SpreadsheetCsvPostprocessor.cs MatchAutoImportImporters — disable guard check → RED (returns importer in batchmode). 2026-11-26
@@ -478,6 +835,92 @@ namespace GameLovers.SpreadsheetImporter.Editor.Tests
 			var matched = SpreadsheetCsvPostprocessor.MatchAutoImportImporters(false, false, true, paths, importers);
 
 			CollectionAssert.AreEqual(importers, matched);
+		}
+
+		private static void WithAssetFolder(Action<string> test)
+		{
+			Assert.IsNull(SpreadsheetImporterEditorUtils.FindAsset(typeof(SavedHeroConfigs)));
+			Assert.IsNull(SpreadsheetImporterEditorUtils.FindAsset(typeof(SavedLootConfigs)));
+			var folderName = $"SpreadsheetImporterTest-{Guid.NewGuid():N}";
+			Assert.IsNotEmpty(AssetDatabase.CreateFolder("Assets", folderName));
+			var folder = $"Assets/{folderName}";
+			try
+			{
+				test(folder);
+			}
+			finally
+			{
+				AssetDatabase.DeleteAsset(folder);
+			}
+		}
+
+		private static SavedHeroImporter CreateHeroImporter(string folder, string id)
+		{
+			var path = $"{folder}/Heroes.csv";
+			File.WriteAllText(path, HeroCsvHeader + $"{id},100,1,1.0\n");
+			var importer = Substitute.ForPartsOf<SavedHeroImporter>();
+			importer.CsvPath.Returns(path);
+			return importer;
+		}
+
+		private static SavedLootImporter CreateLootImporter(string folder, string id)
+		{
+			var path = $"{folder}/Loot.csv";
+			File.WriteAllText(path, $"Id,OwnerHeroId\n1,{id}\n");
+			var importer = Substitute.ForPartsOf<SavedLootImporter>();
+			importer.CsvPath.Returns(path);
+			return importer;
+		}
+
+		private static SavedHeroConfigs CreateSavedHeroes(string assetPath, string id)
+		{
+			var asset = ScriptableObject.CreateInstance<SavedHeroConfigs>();
+			asset.Configs = new List<MockHeroRow> { new MockHeroRow { Id = id, Power = 80 } };
+			AssetDatabase.CreateAsset(asset, assetPath);
+			AssetDatabase.SaveAssetIfDirty(asset);
+			return asset;
+		}
+
+		private static void SaveOwnedAsset(string assetPath)
+		{
+			var asset = AssetDatabase.LoadMainAssetAtPath(assetPath);
+			if (asset != null)
+			{
+				AssetDatabase.SaveAssetIfDirty(asset);
+			}
+		}
+
+		private static T ReloadAsset<T>(string assetPath) where T : ScriptableObject
+		{
+			var loaded = AssetDatabase.LoadAssetAtPath<T>(assetPath);
+			if (loaded != null)
+			{
+				Resources.UnloadAsset(loaded);
+			}
+			AssetDatabase.ImportAsset(assetPath, ImportAssetOptions.ForceUpdate | ImportAssetOptions.ForceSynchronousImport);
+			return AssetDatabase.LoadAssetAtPath<T>(assetPath);
+		}
+
+		private static ISpreadsheetImporter[] InImportOrder(ISpreadsheetImporter heroes, ISpreadsheetImporter loot,
+															  bool dependentFirst)
+		{
+			return dependentFirst
+				? new[] { loot, heroes }
+				: new[] { heroes, loot };
+		}
+
+		private static ImportReport ImportWithoutLogAssertions(Func<ImportReport> import)
+		{
+			var previous = LogAssert.ignoreFailingMessages;
+			try
+			{
+				LogAssert.ignoreFailingMessages = true;
+				return import();
+			}
+			finally
+			{
+				LogAssert.ignoreFailingMessages = previous;
+			}
 		}
 	}
 }

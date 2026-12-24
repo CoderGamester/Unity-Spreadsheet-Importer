@@ -7,17 +7,33 @@ using UnityEngine;
 namespace GameLovers.SpreadsheetImporter.Editor
 {
 	/// <summary>
-	/// Shared cross-sheet lookup context for an import or dry-run validation pass, preferring freshly parsed
-	/// in-memory assets from earlier importers in the same run over persisted project assets.
+	/// Shared cross-sheet lookup context for an import or dry-run validation pass. Selected sheets are resolved
+	/// from the current run. Targets outside the selection can be resolved from persisted project assets.
 	/// </summary>
 	public sealed class ImportContext
 	{
 		private readonly Dictionary<Type, ScriptableObject> _inMemoryAssets = new Dictionary<Type, ScriptableObject>();
-		private readonly Dictionary<string, HashSet<object>> _keyCache = new Dictionary<string, HashSet<object>>(StringComparer.Ordinal);
+		private readonly Dictionary<Type, Dictionary<string, HashSet<object>>> _keyCache =
+			new Dictionary<Type, Dictionary<string, HashSet<object>>>();
+		private readonly HashSet<Type> _selectedTypes;
+		private readonly ImportContext _fallback;
+
+		/// <summary>Validation callbacks collected while parsing the active sheet.</summary>
+		internal List<Action> DeferredValidation { get; set; }
+
+		public ImportContext()
+		{
+		}
+
+		internal ImportContext(HashSet<Type> selectedTypes, ImportContext fallback = null)
+		{
+			_selectedTypes = selectedTypes;
+			_fallback = fallback;
+		}
 
 		/// <summary>
-		/// Returns the target asset of <typeparamref name="TAsset"/> from the current run if already parsed,
-		/// otherwise loads the project's persisted asset.
+		/// Returns the target asset of <typeparamref name="TAsset"/> from the current run, or uses disk for an
+		/// asset outside the current selection.
 		/// </summary>
 		public TAsset FindAsset<TAsset>() where TAsset : ScriptableObject
 		{
@@ -25,8 +41,8 @@ namespace GameLovers.SpreadsheetImporter.Editor
 		}
 
 		/// <summary>
-		/// Returns the target asset of <paramref name="assetType"/> from the current run if already parsed,
-		/// otherwise loads the project's persisted asset.
+		/// Returns the target asset of <paramref name="assetType"/> from the current run, or uses disk for an
+		/// asset outside the current selection.
 		/// </summary>
 		public ScriptableObject FindAsset(Type assetType)
 		{
@@ -40,7 +56,14 @@ namespace GameLovers.SpreadsheetImporter.Editor
 				return inMemory;
 			}
 
-			return SpreadsheetImporterEditorUtils.FindAsset(assetType) as ScriptableObject;
+			if (_selectedTypes?.Contains(assetType) == true)
+			{
+				return null;
+			}
+
+			return _fallback != null
+				? _fallback.FindAsset(assetType)
+				: SpreadsheetImporterEditorUtils.FindAsset(assetType) as ScriptableObject;
 		}
 
 		/// <summary>
@@ -82,30 +105,13 @@ namespace GameLovers.SpreadsheetImporter.Editor
 			}
 
 			_inMemoryAssets[assetType] = asset;
-
-			var prefix = assetType.FullName + "|";
-			var stale = new List<string>();
-
-			foreach (var cacheKey in _keyCache.Keys)
-			{
-				if (cacheKey.StartsWith(prefix, StringComparison.Ordinal))
-				{
-					stale.Add(cacheKey);
-				}
-			}
-
-			foreach (var cacheKey in stale)
-			{
-				_keyCache.Remove(cacheKey);
-			}
+			_keyCache.Remove(assetType);
 		}
 
 		private HashSet<object> GetKeys(Type assetType, string keyFieldName)
 		{
 			var fieldName = string.IsNullOrWhiteSpace(keyFieldName) ? "Id" : keyFieldName;
-			var cacheKey = $"{assetType.FullName}|{fieldName}";
-
-			if (_keyCache.TryGetValue(cacheKey, out var cached))
+			if (_keyCache.TryGetValue(assetType, out var fields) && fields.TryGetValue(fieldName, out var cached))
 			{
 				return cached;
 			}
@@ -132,7 +138,13 @@ namespace GameLovers.SpreadsheetImporter.Editor
 				}
 			}
 
-			_keyCache[cacheKey] = keys;
+			if (fields == null)
+			{
+				fields = new Dictionary<string, HashSet<object>>(StringComparer.Ordinal);
+				_keyCache.Add(assetType, fields);
+			}
+
+			fields[fieldName] = keys;
 
 			return keys;
 		}

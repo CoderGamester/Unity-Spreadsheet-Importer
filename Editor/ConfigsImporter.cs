@@ -39,10 +39,10 @@ namespace GameLovers.SpreadsheetImporter.Editor
 	/// Internal contract enabling dry-run validation, diff preview, cross-sheet context propagation, and template
 	/// CSV generation for ScriptableObject-backed importers.
 	/// </summary>
-	internal interface IContextAwareImporter
+	internal interface IContextAwareImporter : IScriptableObjectImporter
 	{
-		/// <summary>Runs a persisted import while sharing <paramref name="context"/> with sibling importers.</summary>
-		void ImportWithContext(List<Dictionary<string, string>> data, ImportContext context);
+		/// <summary>Parses rows onto their destination and returns the pending asset and JSON write.</summary>
+		PreparedSpreadsheetAsset PrepareImport(List<Dictionary<string, string>> data, ImportContext context);
 
 		/// <summary>Parses and validates into a temporary in-memory asset without writing to disk.</summary>
 		ScriptableObject ImportToMemory(List<Dictionary<string, string>> data, ImportContext context);
@@ -79,49 +79,36 @@ namespace GameLovers.SpreadsheetImporter.Editor
 		/// <inheritdoc />
 		public void Import(List<Dictionary<string, string>> data)
 		{
-			var ownsContext = CurrentContext == null;
-
-			if (ownsContext)
-			{
-				CurrentContext = new ImportContext();
-			}
+			var validations = new List<Action>();
+			var context = new ImportContext(new HashSet<Type> { typeof(TScriptableObject) }) { DeferredValidation = validations };
+			using var prepared = PrepareImport(data, context);
+			context.DeferredValidation = null;
 
 			try
 			{
-				var type = typeof(TScriptableObject);
-				var scriptableObject = SpreadsheetImporterEditorUtils.FindAsset(type) as TScriptableObject;
-				var isNew = scriptableObject == null;
-				var path = isNew
-							   ? DefaultAssetPath(CsvPath, type.Name)
-							   : AssetDatabase.GetAssetPath(scriptableObject);
-
-				if (isNew)
+				foreach (var validate in validations)
 				{
-					scriptableObject = ScriptableObject.CreateInstance<TScriptableObject>();
+					validate();
 				}
 
-				OnImport(scriptableObject, data);
-
-				if (isNew)
-				{
-					AssetDatabase.CreateAsset(scriptableObject, path);
-				}
-
-				EditorUtility.SetDirty(scriptableObject);
-				CurrentContext.RegisterAsset(type, scriptableObject);
-				OnImportComplete(scriptableObject);
-
-				if (WriteJsonPayload)
-				{
-					File.WriteAllText(Path.ChangeExtension(path, ".json"), JsonUtility.ToJson(scriptableObject));
-				}
+				prepared.CreateDestination();
+				prepared.StageOutputs();
+				prepared.SaveAsset();
+				prepared.PublishJson();
+				prepared.Complete();
 			}
-			finally
+			catch (Exception error)
 			{
-				if (ownsContext)
+				try
 				{
-					CurrentContext = null;
+					prepared.RollBack();
 				}
+				catch (Exception rollbackError)
+				{
+					throw new AggregateException(error, rollbackError);
+				}
+
+				throw;
 			}
 		}
 
@@ -145,21 +132,16 @@ namespace GameLovers.SpreadsheetImporter.Editor
 			return $"{folder}/{typeName}.asset";
 		}
 
-		/// <inheritdoc />
-		internal void ImportWithContext(List<Dictionary<string, string>> data, ImportContext context)
+		/// <summary>Validates parsed values after the selected sheets have been loaded, when part of a batch.</summary>
+		internal void ValidateWhenReady(ImportContext context, Action validate)
 		{
-			var previous = CurrentContext;
-
-			CurrentContext = context ?? new ImportContext();
-
-			try
+			if (context?.DeferredValidation == null)
 			{
-				Import(data);
+				validate();
+				return;
 			}
-			finally
-			{
-				CurrentContext = previous;
-			}
+
+			context.DeferredValidation.Add(() => InContext(context, validate));
 		}
 
 		/// <inheritdoc />
@@ -198,14 +180,80 @@ namespace GameLovers.SpreadsheetImporter.Editor
 		/// <summary>Runs after the asset has been written and dirtied; the base implementation does nothing.</summary>
 		protected virtual void OnImportComplete(TScriptableObject scriptableObject) { }
 
-		void IContextAwareImporter.ImportWithContext(List<Dictionary<string, string>> data, ImportContext context)
+		PreparedSpreadsheetAsset IContextAwareImporter.PrepareImport(List<Dictionary<string, string>> data, ImportContext context)
 		{
-			ImportWithContext(data, context);
+			return PrepareImport(data, context);
 		}
 
 		ScriptableObject IContextAwareImporter.ImportToMemory(List<Dictionary<string, string>> data, ImportContext context)
 		{
 			return ImportToMemory(data, context);
+		}
+
+		private PreparedSpreadsheetAsset PrepareImport(List<Dictionary<string, string>> data, ImportContext context)
+		{
+			var type = typeof(TScriptableObject);
+			var asset = SpreadsheetImporterEditorUtils.FindAsset(type) as TScriptableObject;
+			var isNew = asset == null;
+			var path = isNew ? DefaultAssetPath(CsvPath, type.Name) : AssetDatabase.GetAssetPath(asset);
+
+			if (isNew)
+			{
+				asset = ScriptableObject.CreateInstance<TScriptableObject>();
+			}
+
+			var prepared = new PreparedSpreadsheetAsset(asset, path, isNew, CompleteImport);
+
+			try
+			{
+				prepared.BackUpAsset();
+				InContext(context, () => OnImport(asset, data));
+				context.RegisterAsset(type, asset);
+				return prepared;
+			}
+			catch (Exception error)
+			{
+				try
+				{
+					prepared.RollBack();
+				}
+				catch (Exception rollbackError)
+				{
+					throw new AggregateException(error, rollbackError);
+				}
+				finally
+				{
+					prepared.Dispose();
+				}
+
+				throw;
+			}
+
+			bool CompleteImport()
+			{
+				var writeJson = false;
+				InContext(context, () =>
+				{
+					OnImportComplete(asset);
+					writeJson = WriteJsonPayload;
+				});
+				return writeJson;
+			}
+		}
+
+		private void InContext(ImportContext context, Action action)
+		{
+			var previous = CurrentContext;
+			CurrentContext = context;
+
+			try
+			{
+				action();
+			}
+			finally
+			{
+				CurrentContext = previous;
+			}
 		}
 	}
 
@@ -306,25 +354,35 @@ namespace GameLovers.SpreadsheetImporter.Editor
 				}
 			}
 
-			if (ValidateAttributes)
-			{
-				for (var i = 0; i < configs.Count; i++)
-				{
-					foreach (var problem in CsvParser.ValidateValues(configs[i], activeContext))
-					{
-						issues.Add(new ImportIssue(configRows[i], problem));
-					}
-				}
-			}
-
-			Validate(configs, (row, message) => issues.Add(new ImportIssue(row, message)));
-
-			if (issues.Count > 0)
+			if (issues.Count > 0 && activeContext?.DeferredValidation != null)
 			{
 				throw new SpreadsheetImportException(issues);
 			}
 
+			var parsedConfigs = activeContext?.DeferredValidation == null ? configs : new List<TConfig>(configs);
+			ValidateWhenReady(activeContext, ValidateConfigs);
 			return configs;
+
+			void ValidateConfigs()
+			{
+				if (ValidateAttributes)
+				{
+					for (var i = 0; i < parsedConfigs.Count; i++)
+					{
+						foreach (var problem in CsvParser.ValidateValues(parsedConfigs[i], activeContext))
+						{
+							issues.Add(new ImportIssue(configRows[i], problem));
+						}
+					}
+				}
+
+				Validate(parsedConfigs, (row, message) => issues.Add(new ImportIssue(row, message)));
+
+				if (issues.Count > 0)
+				{
+					throw new SpreadsheetImportException(issues);
+				}
+			}
 		}
 
 		/// <inheritdoc />
@@ -387,22 +445,26 @@ namespace GameLovers.SpreadsheetImporter.Editor
 			var config = Deserialize(data);
 			var issues = new List<ImportIssue>();
 
-			if (ValidateAttributes)
+			ValidateWhenReady(activeContext, ValidateConfig);
+			return config;
+
+			void ValidateConfig()
 			{
-				foreach (var problem in CsvParser.ValidateValues(config, activeContext))
+				if (ValidateAttributes)
 				{
-					issues.Add(new ImportIssue(SpreadsheetImportException.HeaderRow, problem));
+					foreach (var problem in CsvParser.ValidateValues(config, activeContext))
+					{
+						issues.Add(new ImportIssue(SpreadsheetImportException.HeaderRow, problem));
+					}
+				}
+
+				Validate(config, (row, message) => issues.Add(new ImportIssue(row, message)));
+
+				if (issues.Count > 0)
+				{
+					throw new SpreadsheetImportException(issues);
 				}
 			}
-
-			Validate(config, (row, message) => issues.Add(new ImportIssue(row, message)));
-
-			if (issues.Count > 0)
-			{
-				throw new SpreadsheetImportException(issues);
-			}
-
-			return config;
 		}
 
 		/// <inheritdoc />
