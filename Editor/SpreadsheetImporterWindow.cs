@@ -64,41 +64,41 @@ namespace GameLovers.SpreadsheetImporter.Editor
 			var styleSheet = packagePath == null ? null : AssetDatabase.LoadAssetAtPath<StyleSheet>(packagePath + StyleSheetPath);
 			var toolbar = new VisualElement();
 
-			if (styleSheet != null)
-			{
-				rootVisualElement.styleSheets.Add(styleSheet);
-			}
+		if (styleSheet != null)
+		{
+			rootVisualElement.styleSheets.Add(styleSheet);
+		}
 
-			_summary = new Label();
-			_spreadsheetId = new TextField("Spreadsheet ID override") { value = _spreadsheetIdOverride };
-			_autoImportRow = new VisualElement();
-			_autoImportRow.AddToClassList("importer-auto-import");
-			_rows = new ScrollView();
+		_summary = new Label();
+		_spreadsheetId = new TextField("Spreadsheet ID override") { value = _spreadsheetIdOverride };
+		_autoImportRow = new VisualElement();
+		_autoImportRow.AddToClassList("importer-auto-import");
+		_rows = new ScrollView();
 
-			_google = new VisualElement();
-			_google.AddToClassList("importer-google");
-			_spreadsheetId.RegisterValueChangedCallback(change => _spreadsheetIdOverride = change.newValue);
-			toolbar.AddToClassList("importer-toolbar");
-			toolbar.Add(new Button(() => Run(SpreadsheetImporterEditorUtils.DiscoverImporters(), true)) { text = "Pull And Import All" });
-			toolbar.Add(new Button(() => Run(SpreadsheetImporterEditorUtils.DiscoverImporters(), false)) { text = "Import All" });
-			toolbar.Add(new Button(() => Validate(SpreadsheetImporterEditorUtils.DiscoverImporters()))
-			{
-				text = "Validate All",
-				tooltip = "Dry-run every importer in memory without modifying any asset"
-			});
-			toolbar.Add(_summary);
-			_summary.AddToClassList("importer-toolbar__summary");
-			rootVisualElement.AddToClassList("importer-window");
-			rootVisualElement.EnableInClassList("importer-window--dark", EditorGUIUtility.isProSkin);
-			rootVisualElement.Add(toolbar);
-			rootVisualElement.Add(_spreadsheetId);
-			rootVisualElement.Add(_autoImportRow);
-			rootVisualElement.Add(_google);
-			rootVisualElement.Add(_rows);
-			_needsRefresh = false;
-			RebuildAutoImport();
-			RebuildGoogle();
-			RebuildRows();
+		_google = new VisualElement();
+		_google.AddToClassList("importer-google");
+		_spreadsheetId.RegisterValueChangedCallback(change => _spreadsheetIdOverride = change.newValue);
+		toolbar.AddToClassList("importer-toolbar");
+		toolbar.Add(new Button(() => Run(SpreadsheetImporterEditorUtils.DiscoverImporters(), true)) { text = "Pull And Import All" });
+		toolbar.Add(new Button(() => Run(SpreadsheetImporterEditorUtils.DiscoverImporters(), false)) { text = "Import All" });
+		toolbar.Add(new Button(() => Validate(SpreadsheetImporterEditorUtils.DiscoverImporters()))
+		{
+			text = "Validate All",
+			tooltip = "Dry-run every importer in memory without modifying any asset"
+		});
+		toolbar.Add(_summary);
+		_summary.AddToClassList("importer-toolbar__summary");
+		rootVisualElement.AddToClassList("importer-window");
+		rootVisualElement.EnableInClassList("importer-window--dark", EditorGUIUtility.isProSkin);
+		rootVisualElement.Add(toolbar);
+		rootVisualElement.Add(_spreadsheetId);
+		rootVisualElement.Add(_autoImportRow);
+		rootVisualElement.Add(_google);
+		rootVisualElement.Add(_rows);
+		_needsRefresh = false;
+		RebuildAutoImport();
+		RebuildGoogle();
+		RebuildRows();
 		}
 
 		private void OnFocus()
