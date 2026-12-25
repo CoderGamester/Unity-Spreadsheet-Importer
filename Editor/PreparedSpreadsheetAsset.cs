@@ -132,7 +132,7 @@ namespace GameLovers.SpreadsheetImporter.Editor
 			_publishedJson = true;
 		}
 
-		/// <summary>Releases the rollback snapshots after the entire import has succeeded.</summary>
+		/// <summary>Disables rollback after publication succeeds. Disposal releases the snapshots.</summary>
 		internal void Complete()
 		{
 			_finished = true;
