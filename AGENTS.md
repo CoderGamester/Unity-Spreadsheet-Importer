@@ -67,6 +67,6 @@ This guide adds package-specific rules to the host repository guide. Consumer us
 ## Tests and verification
 
 - Before changing anything under `Tests/`, read `Tests/AGENTS.md`.
-- The automated suite covers the parser, the Excel reader, URL rewriting, `Run` results, command-line arguments, credential order, and the sign-in and key helpers. The live Google sign-in and Google's endpoints are not covered: a change there needs a real sign-in and a pull of a private sheet. Asset writes, the window, and downloads are not covered: changes there require a real `Import All` and `Pull And Import All` on the imported sample and inspection of the resulting assets.
+- The Editor suite covers individual asset and JSON writes, rollback, and preservation of the asset GUID. For changes to the complete import flow, run `Import All` on the imported sample and inspect the assets. For changes to downloads or authentication, use a real sheet and check `Pull And Import All` with the affected sign-in flow.
 - Changes to the window require a visual check in the Editor.
-- Update `README.md`, `MIGRATION.md`, and the sample when importer setup or public parsing behavior changes; update this guide only for durable package invariants.
+- Update `README.md` and the sample when importer setup or public parsing behavior changes. Add migration steps to `MIGRATION.md` when cutting the release. Keep this guide focused on durable package invariants.

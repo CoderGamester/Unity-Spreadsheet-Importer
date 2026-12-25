@@ -42,6 +42,22 @@ namespace GameLovers.SpreadsheetImporter.Editor
 			}
 		}
 
+		/// <inheritdoc />
+		public void Dispose()
+		{
+			if (_original != null)
+			{
+				Object.DestroyImmediate(_original);
+			}
+
+			if (!_rollbackFailed)
+			{
+				DeleteTemporaryFile(_assetBackup);
+				DeleteTemporaryFile(_jsonBackup);
+				DeleteTemporaryFile(_jsonCandidate);
+			}
+		}
+
 		/// <summary>Preserves the original asset file before importer code can write it.</summary>
 		internal void BackUpAsset()
 		{
@@ -132,7 +148,7 @@ namespace GameLovers.SpreadsheetImporter.Editor
 			_publishedJson = true;
 		}
 
-		/// <summary>Releases the rollback snapshots after the entire import has succeeded.</summary>
+		/// <summary>Disables rollback after publication succeeds. Disposal releases the snapshots.</summary>
 		internal void Complete()
 		{
 			_finished = true;
@@ -174,22 +190,6 @@ namespace GameLovers.SpreadsheetImporter.Editor
 				_rollbackFailed = true;
 				throw new IOException($"Could not fully restore '{_assetPath}'. Asset backup: '{_assetBackup}'. " +
 					$"JSON backup: '{_jsonBackup}'. {error.Message}", error);
-			}
-		}
-
-		/// <inheritdoc />
-		public void Dispose()
-		{
-			if (_original != null)
-			{
-				Object.DestroyImmediate(_original);
-			}
-
-			if (!_rollbackFailed)
-			{
-				DeleteTemporaryFile(_assetBackup);
-				DeleteTemporaryFile(_jsonBackup);
-				DeleteTemporaryFile(_jsonCandidate);
 			}
 		}
 

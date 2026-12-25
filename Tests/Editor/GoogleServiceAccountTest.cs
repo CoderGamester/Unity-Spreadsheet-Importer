@@ -13,7 +13,7 @@ namespace GameLovers.SpreadsheetImporter.Editor.Tests
 		private const string Email = "importer@example-project.iam.gserviceaccount.com";
 		private const string TokenUri = "https://oauth2.googleapis.com/token";
 
-		private static readonly DateTime Now = new DateTime(2026, 11, 16, 12, 0, 0, DateTimeKind.Utc);
+		private static readonly DateTime _assertionTime = new DateTime(2026, 11, 16, 12, 0, 0, DateTimeKind.Utc);
 
 		private RSACryptoServiceProvider _rsa;
 		private string _keyJson;
@@ -39,7 +39,7 @@ namespace GameLovers.SpreadsheetImporter.Editor.Tests
 		// green: the Editor's Mono accepts a leading zero byte. 2026-11-16
 		public void CreateAssertion_GeneratedKey_SignatureVerifiesWithThePublicKey()
 		{
-			var parts = GoogleServiceAccount.CreateAssertion(_keyJson, Now).Split('.');
+			var parts = GoogleServiceAccount.CreateAssertion(_keyJson, _assertionTime).Split('.');
 			var signed = Encoding.ASCII.GetBytes($"{parts[0]}.{parts[1]}");
 
 			Assert.IsTrue(_rsa.VerifyData(signed, Base64UrlDecode(parts[2]), HashAlgorithmName.SHA256, RSASignaturePadding.Pkcs1));
@@ -52,10 +52,10 @@ namespace GameLovers.SpreadsheetImporter.Editor.Tests
 		// `["aud"] = ReadOnlyScope` → RED (aud is the scope URL). 2026-11-16
 		public void CreateAssertion_Claims_NameTheAccountTokenEndpointAndReadOnlyScope()
 		{
-			var parts = GoogleServiceAccount.CreateAssertion(_keyJson, Now).Split('.');
+			var parts = GoogleServiceAccount.CreateAssertion(_keyJson, _assertionTime).Split('.');
 			var header = JObject.Parse(Encoding.UTF8.GetString(Base64UrlDecode(parts[0])));
 			var claims = JObject.Parse(Encoding.UTF8.GetString(Base64UrlDecode(parts[1])));
-			var issuedAt = (long)(Now - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
+			var issuedAt = (long)(_assertionTime - new DateTime(1970, 1, 1, 0, 0, 0, DateTimeKind.Utc)).TotalSeconds;
 
 			Assert.AreEqual("RS256", header.Value<string>("alg"));
 			Assert.AreEqual(Email, claims.Value<string>("iss"));
@@ -74,7 +74,7 @@ namespace GameLovers.SpreadsheetImporter.Editor.Tests
 		{
 			var oauthClient = KeyJson("authorized_user", Pem(Pkcs8(_rsa.ExportParameters(true))));
 
-			var exception = Assert.Throws<InvalidDataException>(() => GoogleServiceAccount.CreateAssertion(oauthClient, Now));
+			var exception = Assert.Throws<InvalidDataException>(() => GoogleServiceAccount.CreateAssertion(oauthClient, _assertionTime));
 
 			StringAssert.Contains("\"type\"", exception.Message);
 		}
