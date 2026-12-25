@@ -4,6 +4,12 @@ All notable changes to this package will be documented in this file.
 The format is based on [Keep a Changelog](http://keepachangelog.com/en/1.0.0/)
 and this project adheres to [Semantic Versioning](http://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-12-25
+
+**Docs**:
+- Clarified how to install from the release branch or pin a specific version, where to save the first importer, and which assembly references it needs.
+- Explained how strict dry runs flag CSV-only checks, how to validate related sheets together, and which outputs are restored after a failed import.
+
 ## [1.2.0] - 2026-12-24
 
 **New**:
