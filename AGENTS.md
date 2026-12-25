@@ -69,4 +69,4 @@ This guide adds package-specific rules to the host repository guide. Consumer us
 - Before changing anything under `Tests/`, read `Tests/AGENTS.md`.
 - The Editor suite covers individual asset and JSON writes, rollback, and preservation of the asset GUID. For changes to the complete import flow, run `Import All` on the imported sample and inspect the assets. For changes to downloads or authentication, use a real sheet and check `Pull And Import All` with the affected sign-in flow.
 - Changes to the window require a visual check in the Editor.
-- Update `README.md`, `MIGRATION.md`, and the sample when importer setup or public parsing behavior changes; update this guide only for durable package invariants.
+- Update `README.md` and the sample when importer setup or public parsing behavior changes. Add migration steps to `MIGRATION.md` when cutting the release. Keep this guide focused on durable package invariants.

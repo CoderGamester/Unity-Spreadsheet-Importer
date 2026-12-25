@@ -23,7 +23,7 @@ namespace GameLovers.SpreadsheetImporter.Editor
 		private const string GoogleSheetKind = "Google Sheet";
 		private const string LinkSharedOnly = "only sheets shared as \"Anyone with the link\" can be pulled";
 
-		private static readonly (string Step, string Url)[] SetupSteps =
+		private static readonly (string Step, string Url)[] _setupSteps =
 		{
 			("Create a Google Cloud project, or pick an existing one.", "https://console.cloud.google.com/projectcreate"),
 			("Enable the Google Sheets API in that project.", "https://console.cloud.google.com/apis/library/sheets.googleapis.com"),
@@ -64,41 +64,41 @@ namespace GameLovers.SpreadsheetImporter.Editor
 			var styleSheet = packagePath == null ? null : AssetDatabase.LoadAssetAtPath<StyleSheet>(packagePath + StyleSheetPath);
 			var toolbar = new VisualElement();
 
-			if (styleSheet != null)
-			{
-				rootVisualElement.styleSheets.Add(styleSheet);
-			}
+		if (styleSheet != null)
+		{
+			rootVisualElement.styleSheets.Add(styleSheet);
+		}
 
-			_summary = new Label();
-			_spreadsheetId = new TextField("Spreadsheet ID override") { value = _spreadsheetIdOverride };
-			_autoImportRow = new VisualElement();
-			_autoImportRow.AddToClassList("importer-auto-import");
-			_rows = new ScrollView();
+		_summary = new Label();
+		_spreadsheetId = new TextField("Spreadsheet ID override") { value = _spreadsheetIdOverride };
+		_autoImportRow = new VisualElement();
+		_autoImportRow.AddToClassList("importer-auto-import");
+		_rows = new ScrollView();
 
-			_google = new VisualElement();
-			_google.AddToClassList("importer-google");
-			_spreadsheetId.RegisterValueChangedCallback(change => _spreadsheetIdOverride = change.newValue);
-			toolbar.AddToClassList("importer-toolbar");
-			toolbar.Add(new Button(() => Run(SpreadsheetImporterEditorUtils.DiscoverImporters(), true)) { text = "Pull And Import All" });
-			toolbar.Add(new Button(() => Run(SpreadsheetImporterEditorUtils.DiscoverImporters(), false)) { text = "Import All" });
-			toolbar.Add(new Button(() => Validate(SpreadsheetImporterEditorUtils.DiscoverImporters()))
-			{
-				text = "Validate All",
-				tooltip = "Dry-run every importer in memory without modifying any asset"
-			});
-			toolbar.Add(_summary);
-			_summary.AddToClassList("importer-toolbar__summary");
-			rootVisualElement.AddToClassList("importer-window");
-			rootVisualElement.EnableInClassList("importer-window--dark", EditorGUIUtility.isProSkin);
-			rootVisualElement.Add(toolbar);
-			rootVisualElement.Add(_spreadsheetId);
-			rootVisualElement.Add(_autoImportRow);
-			rootVisualElement.Add(_google);
-			rootVisualElement.Add(_rows);
-			_needsRefresh = false;
-			RebuildAutoImport();
-			RebuildGoogle();
-			RebuildRows();
+		_google = new VisualElement();
+		_google.AddToClassList("importer-google");
+		_spreadsheetId.RegisterValueChangedCallback(change => _spreadsheetIdOverride = change.newValue);
+		toolbar.AddToClassList("importer-toolbar");
+		toolbar.Add(new Button(() => Run(SpreadsheetImporterEditorUtils.DiscoverImporters(), true)) { text = "Pull And Import All" });
+		toolbar.Add(new Button(() => Run(SpreadsheetImporterEditorUtils.DiscoverImporters(), false)) { text = "Import All" });
+		toolbar.Add(new Button(() => Validate(SpreadsheetImporterEditorUtils.DiscoverImporters()))
+		{
+			text = "Validate All",
+			tooltip = "Dry-run every importer in memory without modifying any asset"
+		});
+		toolbar.Add(_summary);
+		_summary.AddToClassList("importer-toolbar__summary");
+		rootVisualElement.AddToClassList("importer-window");
+		rootVisualElement.EnableInClassList("importer-window--dark", EditorGUIUtility.isProSkin);
+		rootVisualElement.Add(toolbar);
+		rootVisualElement.Add(_spreadsheetId);
+		rootVisualElement.Add(_autoImportRow);
+		rootVisualElement.Add(_google);
+		rootVisualElement.Add(_rows);
+		_needsRefresh = false;
+		RebuildAutoImport();
+		RebuildGoogle();
+		RebuildRows();
 		}
 
 		private void OnFocus()
@@ -393,14 +393,14 @@ namespace GameLovers.SpreadsheetImporter.Editor
 			guide.AddToClassList("importer-google__guide");
 			guide.Add(StatusLabel("Once per project, by one person. The rest of the team then only clicks Sign In With Google."));
 
-			for (var i = 0; i < SetupSteps.Length; i++)
+			for (var i = 0; i < _setupSteps.Length; i++)
 			{
-				var url = SetupSteps[i].Url;
+				var url = _setupSteps[i].Url;
 
-				guide.Add(SetupStep(i + 1, SetupSteps[i].Step, new Button(() => Application.OpenURL(url)) { text = "Open", tooltip = url }));
+				guide.Add(SetupStep(i + 1, _setupSteps[i].Step, new Button(() => Application.OpenURL(url)) { text = "Open", tooltip = url }));
 			}
 
-			guide.Add(SetupStep(SetupSteps.Length + 1,
+			guide.Add(SetupStep(_setupSteps.Length + 1,
 				hasClient ? "The client is loaded. Load another file to replace it." : "Load the downloaded file here.",
 				new Button(LoadClientFile) { text = "Load Client File…" }));
 			guide.Add(StatusLabel("It is saved to ProjectSettings/GameLoversSpreadsheetImporterSettings.asset. Commit that file to share it."));
