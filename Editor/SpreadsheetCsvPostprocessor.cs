@@ -12,7 +12,6 @@ namespace GameLovers.SpreadsheetImporter.Editor
 	internal sealed class SpreadsheetCsvPostprocessor : AssetPostprocessor
 	{
 		private static readonly HashSet<string> _pendingCsvPaths = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-		private static bool _flushScheduled;
 
 		/// <summary>
 		/// Filters imported asset paths against registered importers, returning only matched importers when
@@ -68,27 +67,24 @@ namespace GameLovers.SpreadsheetImporter.Editor
 				return;
 			}
 
-			var queuedAny = false;
+			var hadPendingPaths = _pendingCsvPaths.Count != 0;
 
 			foreach (var path in importedAssets)
 			{
 				if (!string.IsNullOrEmpty(path) && path.EndsWith(".csv", StringComparison.OrdinalIgnoreCase))
 				{
-					queuedAny |= _pendingCsvPaths.Add(NormalizePath(path));
+					_pendingCsvPaths.Add(NormalizePath(path));
 				}
 			}
 
-			if (queuedAny && !_flushScheduled)
+			if (!hadPendingPaths && _pendingCsvPaths.Count != 0)
 			{
-				_flushScheduled = true;
 				EditorApplication.delayCall += FlushPending;
 			}
 		}
 
 		private static void FlushPending()
 		{
-			_flushScheduled = false;
-
 			if (_pendingCsvPaths.Count == 0)
 			{
 				return;
